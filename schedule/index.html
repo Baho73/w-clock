@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#efeae1">
+  <title>W–Clock · Бумага — конструктор расписаний</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <a class="skip-link" href="#workspace">Перейти к расписанию</a>
+
+  <div class="site">
+    <header class="topbar">
+      <div class="brand" aria-label="W-Clock Бумага">
+        <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+          <circle cx="20" cy="20" r="17.5" fill="#fbf8f2" stroke="#253b42" stroke-width="1.5"/>
+          <path d="M20 11.5V6.5M20 33.5V28.5M11.5 20H6.5M33.5 20H28.5" stroke="#a79c8b" stroke-width="1"/>
+          <path d="M20 20L20 8.5" stroke="#ca523a" stroke-width="2" stroke-linecap="round"/>
+          <path d="M20 17.5L23.4 20L20 22.5L16.6 20Z" fill="#ca523a"/>
+          <circle cx="20" cy="20" r="2.2" fill="#0a7b68"/>
+        </svg>
+        <span class="brand-word">W–CLOCK</span>
+        <span class="brand-tag">Бумага</span>
+      </div>
+      <div class="top-actions" role="group" aria-label="Файл расписания">
+        <button class="btn btn-quiet" id="btnDemo" type="button" title="Открыть демонстрационное расписание DeepSeek −50%">Демо</button>
+        <button class="btn btn-quiet" id="btnBlank" type="button" title="Создать новое пустое расписание">Новое пустое</button>
+        <span class="top-rule" aria-hidden="true"></span>
+        <button class="btn btn-outline" id="btnImport" type="button" title="Импортировать JSON с проверкой перед заменой">Импорт</button>
+        <button class="btn btn-primary" id="btnExport" type="button" title="Скачать w-clock.schedule.json">Экспорт JSON</button>
+        <input class="visually-hidden" id="importFile" type="file" accept=".json,application/json">
+      </div>
+    </header>
+
+    <main class="page" id="mainContent">
+      <section class="intro" aria-labelledby="scheduleHeading">
+        <div class="intro-main">
+          <p class="kicker">Локальный конструктор <span aria-hidden="true">·</span> без сети</p>
+          <h1 class="schedule-title" id="scheduleHeading">
+            <input id="nameInput" type="text" aria-label="Название расписания" autocomplete="off" spellcheck="false" placeholder="Название расписания">
+          </h1>
+          <p class="intro-note" id="introMeta"></p>
+        </div>
+        <div class="intro-side">
+          <div class="save-chip" id="saveChip">
+            <span class="save-dot" aria-hidden="true"></span>
+            <span id="saveText">Сохранение в браузере</span>
+          </div>
+          <p class="format-note">w-clock.schedule <span aria-hidden="true">·</span> версия 1</p>
+        </div>
+      </section>
+
+      <div class="notice notice--danger" id="fatalError" role="alert" hidden></div>
+
+      <div class="layout" id="workspace">
+        <div class="main-column">
+          <section class="panel week-panel" aria-labelledby="weekTitle">
+            <header class="panel-head">
+              <div class="panel-heading">
+                <p class="section-kicker">01 <span aria-hidden="true">·</span> Сетка</p>
+                <h2 id="weekTitle">Неделя по часам</h2>
+                <p class="panel-sub" id="weekZoneNote"></p>
+              </div>
+              <div class="tool-switch" role="group" aria-label="Инструмент для сетки">
+                <button class="tool-btn is-active" id="toolPaint" type="button" aria-pressed="true">Рисовать</button>
+                <button class="tool-btn" id="toolErase" type="button" aria-pressed="false">Стирать</button>
+              </div>
+            </header>
+
+            <div class="week-bar">
+              <div class="copy-block">
+                <label for="copySource">Образец</label>
+                <select id="copySource" aria-label="День-образец для копирования будней"></select>
+                <button class="btn btn-small" id="btnCopyWeekdays" type="button" title="Заполнить вторник–пятницу интервалами выбранного дня">Скопировать на Вт–Пт</button>
+              </div>
+              <div class="history-block" role="group" aria-label="История изменений">
+                <button class="btn btn-small btn-history" id="btnUndo" type="button" title="Отменить последнее изменение">↶ Отменить</button>
+                <button class="btn btn-small btn-history" id="btnRedo" type="button" title="Повторить отменённое изменение">↷ Повторить</button>
+              </div>
+            </div>
+
+            <div class="week-scroll" id="weekScroll" tabindex="0" role="region" aria-label="Недельная сетка; при необходимости прокрутите по горизонтали">
+              <div class="week-grid" id="weekGrid" role="group" aria-label="Активные часы по дням недели"></div>
+            </div>
+
+            <footer class="week-foot">
+              <div class="legend" aria-label="Обозначения сетки">
+                <span><i class="legend-swatch legend-swatch--solid" aria-hidden="true"></i>окно действия</span>
+                <span><i class="legend-swatch legend-swatch--part" aria-hidden="true"></i>часть часа</span>
+                <span class="legend-hint">Ведите мышью, чтобы рисовать или стирать.</span>
+              </div>
+              <p class="week-total" id="weekTotal"></p>
+            </footer>
+          </section>
+
+          <section class="panel precision-panel" aria-labelledby="precisionTitle">
+            <header class="panel-head">
+              <div class="panel-heading">
+                <p class="section-kicker">02 <span aria-hidden="true">·</span> Правила</p>
+                <h2 id="precisionTitle">Точный ввод</h2>
+                <p class="panel-sub">Минуты, а не только часы: поправьте интервалы вручную. Формат времени — ЧЧ:ММ.</p>
+              </div>
+            </header>
+            <div class="precision-grid">
+              <div class="edit-block">
+                <div class="block-title">
+                  <h3>День недели</h3>
+                  <span class="block-meta" id="editDayTitle"></span>
+                </div>
+                <div class="day-tabs" id="dayTabs" role="group" aria-label="Выберите день недели для точной правки"></div>
+                <div id="dayEditor"></div>
+              </div>
+              <div class="edit-block">
+                <div class="block-title">
+                  <h3>Типовой день</h3>
+                  <span class="block-meta" id="specialMeta"></span>
+                </div>
+                <div class="special-tabs" id="specialTabs" role="group" aria-label="Выберите тип дня"></div>
+                <div id="specialEditor"></div>
+                <p class="block-footnote" id="specialHint"></p>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel calendar-panel" aria-labelledby="calendarTitle">
+            <header class="panel-head">
+              <div class="panel-heading">
+                <p class="section-kicker">03 <span aria-hidden="true">·</span> Календарь</p>
+                <h2 id="calendarTitle">Праздники и переносы</h2>
+                <p class="panel-sub">Даты правил считаются в часовом поясе расписания. Предпросмотр всегда идёт по МСК.</p>
+              </div>
+            </header>
+
+            <div class="calendar-grid">
+              <div class="field">
+                <label for="countrySelect">Страна календаря</label>
+                <select id="countrySelect">
+                  <option value="CN">Китай</option>
+                  <option value="RU">Россия</option>
+                  <option value="NONE">Без календаря</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="timeZoneSelect">Часовой пояс расписания</label>
+                <select id="timeZoneSelect">
+                  <option value="UTC">UTC · +00:00</option>
+                  <option value="Europe/Moscow">Европа/Москва · UTC+3</option>
+                  <option value="Asia/Shanghai">Азия/Шанхай · UTC+8</option>
+                </select>
+              </div>
+              <div class="field field--static">
+                <span class="field-label">Годы данных</span>
+                <output class="static-output" id="calendarYears">—</output>
+              </div>
+            </div>
+            <p class="field-help">Смена страны загружает праздники и рабочие переносы из локального набора дат. Свои исключения остаются на месте.</p>
+
+            <div class="calendar-summary" aria-live="polite">
+              <p id="calendarSummary"></p>
+              <p id="calendarCounts"></p>
+            </div>
+
+            <label class="switch-row" for="useWorkdays">
+              <span class="switch-copy">
+                <strong>Учитывать рабочие переносы</strong>
+                <small>Если включено, суббота или воскресенье из списка рабочих переносов получит интервалы типового рабочего дня. Если выключено, останется недельное правило.</small>
+              </span>
+              <input class="switch" id="useWorkdays" type="checkbox">
+            </label>
+
+            <div class="exceptions">
+              <div class="subhead">
+                <div>
+                  <h3>Исключения</h3>
+                  <p>Точные даты или диапазоны включительно. Исключение сильнее праздника, переноса и недели.</p>
+                </div>
+                <button class="btn btn-small" id="btnAddException" type="button">+ Добавить период</button>
+              </div>
+              <div class="exceptions-list" id="exceptionsList"></div>
+            </div>
+          </section>
+        </div>
+
+        <aside class="side-column" aria-label="Предпросмотр и настройки расписания">
+          <section class="panel preview-panel" aria-labelledby="previewTitle">
+            <header class="preview-head">
+              <div>
+                <p class="section-kicker">Предпросмотр <span aria-hidden="true">·</span> МСК</p>
+                <h2 id="previewTitle">Бумажный циферблат</h2>
+              </div>
+              <span class="mode-badge" id="modeBadge">Сейчас</span>
+            </header>
+            <div class="dial-wrap" id="dialWrap"></div>
+            <p class="moment-human" id="momentHuman"></p>
+            <div class="status-row">
+              <span class="status-pill" id="statusPill"><i aria-hidden="true"></i><span id="statusText"></span></span>
+              <span class="until-text" id="untilText"></span>
+            </div>
+            <p class="reason-line"><span class="reason-label">Причина</span><span id="previewReason"></span></p>
+            <div class="notice notice--warning" id="previewWarning" hidden></div>
+
+            <dl class="preview-facts">
+              <div><dt>Минута недели</dt><dd><span id="weekMinute">0</span> <small>из 10 080</small></dd></div>
+              <div><dt>Дата для правил</dt><dd id="ruleDateShort">—</dd></div>
+            </dl>
+
+            <div class="moment-controls">
+              <div class="control-head"><label for="previewDate">Дата и время · МСК</label><span class="control-note">выбранный момент</span></div>
+              <input id="previewDate" type="datetime-local" step="60">
+              <div class="moment-buttons" role="group" aria-label="Сдвиг выбранного момента">
+                <button class="btn btn-small" id="btnPrevHour" type="button" title="На час назад">− 1 ч</button>
+                <button class="btn btn-small btn-now" id="btnNow" type="button" title="Вернуться к текущему времени">Сейчас</button>
+                <button class="btn btn-small" id="btnNextHour" type="button" title="На час вперёд">+ 1 ч</button>
+              </div>
+              <div class="scrub-head"><label for="scrubber">Перемотка по неделе</label><output id="scrubOut" for="scrubber">0 мин</output></div>
+              <input id="scrubber" type="range" min="0" max="10079" step="1" value="0">
+            </div>
+
+            <div class="resolve-note">
+              <p class="resolve-kicker">Правило выбранной даты <span id="resolveDate"></span></p>
+              <p class="resolve-reason" id="resolveReason"></p>
+              <p class="resolve-warning" id="resolveWarning" hidden></p>
+            </div>
+          </section>
+
+          <section class="panel settings-panel" aria-labelledby="settingsTitle">
+            <header class="preview-head settings-head">
+              <div>
+                <p class="section-kicker">Настройки</p>
+                <h2 id="settingsTitle">Вид и поведение</h2>
+              </div>
+            </header>
+            <div class="setting-row">
+              <div class="setting-copy"><span class="setting-label">Цвет расписания</span><small>Окна в сетке и стрелка циферблата</small></div>
+              <label class="color-picker">
+                <input id="colorInput" type="color" value="#328260" aria-label="Цвет расписания">
+                <span id="colorHex">#328260</span>
+              </label>
+            </div>
+            <label class="switch-row" for="enabledInput">
+              <span class="switch-copy">
+                <strong>Расписание включено</strong>
+                <small>Выключенное расписание сохраняет правила, но предпросмотр показывает «Выключено».</small>
+              </span>
+              <input class="switch" id="enabledInput" type="checkbox">
+            </label>
+            <label class="switch-row" for="countdownInput">
+              <span class="switch-copy">
+                <strong>Обратный отсчёт</strong>
+                <small>Показывать, сколько минут осталось до ближайшей смены.</small>
+              </span>
+              <input class="switch" id="countdownInput" type="checkbox">
+            </label>
+            <p class="storage-note" id="storageNote">Изменения остаются в локальном хранилище этого браузера.</p>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span>W–CLOCK <span aria-hidden="true">·</span> Бумага</span>
+      <span>Прототип интерфейса. Работает локально, без сети.</span>
+      <span>w-clock.schedule <span aria-hidden="true">·</span> v1</span>
+    </footer>
+  </div>
+
+  <dialog class="modal" id="exceptionDialog" aria-labelledby="exceptionTitle">
+    <form class="modal-form" id="exceptionForm" novalidate>
+      <header class="modal-head">
+        <div>
+          <p class="section-kicker">Исключение</p>
+          <h2 id="exceptionTitle">Новый период</h2>
+        </div>
+        <button class="icon-btn" id="btnExceptionClose" type="button" aria-label="Закрыть окно исключения" title="Закрыть">×</button>
+      </header>
+      <p class="modal-lede">На эти даты недельное правило, праздники и переносы не действуют. Укажите свои окна действия; пустой список сделает период выходным.</p>
+      <div class="modal-dates">
+        <div class="field">
+          <label for="exceptionFrom">С даты</label>
+          <input id="exceptionFrom" type="date" required>
+        </div>
+        <div class="field">
+          <label for="exceptionTo">По дату</label>
+          <input id="exceptionTo" type="date" required>
+        </div>
+      </div>
+      <p class="modal-hint">Границы включительно. Периоды исключений не должны пересекаться.</p>
+      <div class="modal-intervals">
+        <div class="control-head"><span class="setting-label">Окна действия</span><span class="control-note">пусто — выходной</span></div>
+        <div id="exceptionIntervals" data-kind="exception"></div>
+      </div>
+      <p class="form-error" id="exceptionError" role="alert" hidden></p>
+      <footer class="modal-foot">
+        <button class="btn" id="btnExceptionCancel" type="button">Отмена</button>
+        <button class="btn btn-primary" type="submit">Сохранить</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="calendars.js"></script>
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

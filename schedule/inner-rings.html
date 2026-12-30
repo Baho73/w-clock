@@ -1,0 +1,1843 @@
+<!doctype html>
+<!-- Одноразовый интерактивный макет: локально, без сети; данные — только в localStorage этого браузера. -->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#263337">
+  <title>W–Clock · Бумага — Расписания (внутренние кольца)</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #263337;
+      --paper: #fbf8f2;
+      --surface: #fffdf8;
+      --surface-2: #f5f0e7;
+      --surface-3: #ebe4d7;
+      --ink: #1f333a;
+      --ink-soft: #40545a;
+      --muted: #6e7b77;
+      --line: #d9d0c1;
+      --line-strong: #c1b6a4;
+      --green: #0a7b68;
+      --green-deep: #075d50;
+      --green-soft: #dcebe2;
+      --coral: #ca523a;
+      --coral-soft: #f8dfd5;
+      --danger: #953c2b;
+      --font-serif: Georgia, "Times New Roman", "Noto Serif", serif;
+      --font-ui: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; scrollbar-gutter: stable; }
+    body {
+      margin: 0;
+      min-width: 300px;
+      min-height: 100vh;
+      color: #fcf2df;
+      font: 14px/1.5 var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      background-color: #263337;
+      background-image:
+        radial-gradient(ellipse 52% 62% at 23% 44%, rgba(101, 155, 138, .17), transparent 66%),
+        radial-gradient(ellipse 44% 40% at 94% 4%, rgba(255, 213, 161, .08), transparent 65%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, .014) 0 1px, transparent 1px 4px);
+      background-attachment: fixed;
+    }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; }
+    h1, h2, h3, p, ol, ul { margin-top: 0; }
+    ::selection { background: #cde3d8; color: var(--ink); }
+    :focus-visible { outline: 2px solid #f1a582; outline-offset: 3px; }
+    :focus:not(:focus-visible) { outline: none; }
+
+    .visually-hidden {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip: rect(0 0 0 0) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+    }
+
+    .masthead {
+      width: min(1440px, calc(100% - 56px));
+      margin-inline: auto;
+      padding: 22px 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand-mark { width: 36px; height: 36px; flex: none; }
+    .brand-word { color: #fcf2df; font-size: 12.5px; font-weight: 800; line-height: 1; letter-spacing: .19em; }
+    .brand-sep { width: 1px; height: 20px; background: rgba(252, 242, 223, .24); }
+    .brand-tag { color: #c4d3cb; font: italic 17px/1 var(--font-serif); }
+    .mast-note { display: inline-flex; align-items: center; gap: 8px; margin: 0; color: #aabdb5; font-size: 11px; letter-spacing: .025em; white-space: nowrap; }
+    .mast-note .sep { opacity: .5; }
+
+    .stage {
+      width: min(1440px, calc(100% - 56px));
+      margin-inline: auto;
+      padding: 12px 0 56px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(430px, .88fr);
+      gap: clamp(24px, 3.6vw, 56px);
+      align-items: start;
+    }
+
+    .watch {
+      position: sticky;
+      top: 14px;
+      align-self: start;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .watch-kicker {
+      margin: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: #a8c7bc;
+      font: 700 10.5px/1.4 var(--font-ui);
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+    .watch-kicker .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #6fcaa6;
+      box-shadow: 0 0 0 4px rgba(111, 202, 166, .13);
+      animation: breathe 2.8s ease-in-out infinite;
+    }
+    @keyframes breathe { 50% { opacity: .45; box-shadow: 0 0 0 6px rgba(111, 202, 166, .05); } }
+
+    .dial-viewport {
+      width: 100%;
+      height: clamp(480px, 78vh, 840px);
+      margin-top: 10px;
+      overflow: scroll;
+      border-radius: 26px;
+      outline: 1px solid rgba(252, 242, 223, .10);
+      outline-offset: -1px;
+      background: rgba(8, 22, 25, .20);
+    }
+    .dial-viewport:focus-visible { outline: 2px solid #f1a582; outline-offset: 2px; }
+    .dial-viewport::-webkit-scrollbar { width: 10px; height: 10px; }
+    .dial-viewport::-webkit-scrollbar-button { display: none; }
+    .dial-viewport::-webkit-scrollbar-track { background: transparent; }
+    .dial-viewport::-webkit-scrollbar-thumb { background: #6f8d83; border: 3px solid #1d2b2e; border-radius: 99px; }
+    .dial-viewport::-webkit-scrollbar-corner { background: transparent; }
+    .dial-surface {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: max-content;
+      height: max-content;
+      min-width: 100%;
+      min-height: 100%;
+      padding: 8px;
+    }
+    .dial-wrap { flex: none; line-height: 0; }
+    .dial-wrap svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      max-width: none;
+      overflow: visible;
+      font-family: var(--font-serif);
+      filter: drop-shadow(0 20px 22px rgba(6, 20, 22, .35));
+    }
+
+    .dial-hint {
+      margin-top: 4px;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 6px 12px 6px 9px;
+      border: 1px solid rgba(252, 242, 223, .22);
+      border-radius: 999px;
+      background: rgba(252, 242, 223, .055);
+      color: #e7e0d2;
+      font: 600 11.5px/1.35 var(--font-ui);
+      letter-spacing: .01em;
+      white-space: nowrap;
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+    .dial-hint:hover { background: rgba(252, 242, 223, .12); border-color: rgba(252, 242, 223, .38); }
+    .dial-hint u { color: #f6e8d8; text-decoration: none; border-bottom: 1px solid rgba(246, 232, 216, .5); padding-bottom: 1px; }
+    .dial-hint kbd {
+      padding: 4px 6px;
+      border: 1px solid rgba(252, 242, 223, .35);
+      border-bottom-width: 2px;
+      border-radius: 6px;
+      color: #f0e6d5;
+      font: 700 9.5px/1 var(--font-mono);
+      letter-spacing: .06em;
+    }
+    .dial-hint .hint-arrow { color: #f0a57f; }
+    .dial-metrics {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      margin-top: 10px;
+    }
+    .diameter-chip {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 6px;
+      margin: 0;
+      padding: 5px 12px 6px;
+      border: 1px solid rgba(252, 242, 223, .28);
+      border-radius: 999px;
+      background: rgba(252, 242, 223, .07);
+      color: #e7e0d2;
+      font: 600 11px/1.3 var(--font-ui);
+      white-space: nowrap;
+    }
+    .diameter-chip .diameter-word { color: #a8c7bc; font-size: 9.5px; letter-spacing: .1em; text-transform: uppercase; }
+    .diameter-chip strong { color: #fcf2df; font: 700 14px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+    .diameter-chip .diameter-unit { color: #a8c7bc; font-size: 10px; }
+    .dial-count { color: #aabdb5; font-size: 11px; white-space: nowrap; }
+
+    .scroll-note { margin: 8px 0 0; max-width: 560px; color: #d9c6a6; font-size: 11px; line-height: 1.45; text-align: center; }
+    .dial-warning { margin: 11px auto 0; max-width: 560px; color: #eccfae; font-size: 11px; line-height: 1.45; text-align: center; }
+
+    .sheet {
+      position: relative;
+      min-width: 0;
+      padding: 26px 26px 22px;
+      border: 1px solid rgba(255, 255, 255, .55);
+      border-radius: 28px;
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: 0 26px 70px rgba(3, 15, 18, .44), inset 0 1px 0 rgba(255, 255, 255, .8);
+    }
+    .sheet.is-called { animation: called 1.3s ease-out; }
+    @keyframes called {
+      0% { box-shadow: 0 0 0 0 rgba(237, 113, 75, .62), 0 26px 70px rgba(3, 15, 18, .44); }
+      100% { box-shadow: 0 0 0 14px rgba(237, 113, 75, 0), 0 26px 70px rgba(3, 15, 18, .44); }
+    }
+    .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 14px 18px; }
+    .sheet-title { flex: 1 1 280px; min-width: 0; }
+    .kicker { margin: 0; color: var(--green-deep); font: 700 10.5px/1.45 var(--font-ui); letter-spacing: .15em; text-transform: uppercase; }
+    .kicker .accent { color: var(--coral); }
+    .sheet h2 { margin: 5px 0 6px; color: var(--ink); font: 400 clamp(30px, 2.8vw, 38px)/1.06 var(--font-serif); letter-spacing: -.01em; }
+    .sheet h2:focus { outline: none; }
+    .lede { margin: 0; max-width: 430px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.55; }
+    .save-state {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      flex: none;
+      margin: 2px 0 0;
+      padding: 6px 10px 6px 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface-2);
+      color: var(--muted);
+      font-size: 10.5px;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+    .save-state i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #b3a896; }
+    .save-state[data-state="saved"] i { background: var(--green); }
+    .save-state[data-state="dirty"] { border-color: #e2c6aa; background: #f8eadc; color: #7a5034; }
+    .save-state[data-state="dirty"] i { background: var(--coral); }
+
+    .countdown-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      margin-top: 18px;
+      padding: 9px 12px 9px 14px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+    }
+    .countdown-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+    .countdown-copy label { color: var(--ink); font: 700 10.5px/1.4 var(--font-ui); letter-spacing: .07em; text-transform: uppercase; }
+    .countdown-hint { color: var(--muted); font-size: 11px; line-height: 1.3; }
+    .countdown-row select {
+      flex: 0 1 240px;
+      min-width: 0;
+      max-width: 100%;
+      height: 34px;
+      padding: 0 30px 0 11px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background-color: var(--surface-2);
+      color: var(--ink);
+      font: 600 12px/1.3 var(--font-ui);
+      cursor: pointer;
+    }
+    .countdown-row select:hover { border-color: var(--line-strong); }
+
+    .view-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-top: 9px;
+      padding: 8px 12px 8px 14px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: var(--surface);
+    }
+    .view-copy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+    .view-title { color: var(--ink); font: 700 10.5px/1.4 var(--font-ui); letter-spacing: .07em; text-transform: uppercase; }
+    .view-hint { color: var(--muted); font-size: 11px; line-height: 1.3; }
+    .view-toggle { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--ink-soft); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+
+    .examples {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px 8px;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border: 1px dashed var(--line-strong);
+      border-radius: 14px;
+      background: var(--surface-2);
+    }
+    .examples-label { margin-right: 2px; color: var(--ink-soft); font: 700 10px/1.4 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+    .example-btn {
+      min-width: 36px;
+      height: 27px;
+      padding: 0 9px;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      background: var(--surface);
+      color: var(--ink);
+      font: 700 12px/1 var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+    }
+    .example-btn:hover { border-color: var(--green); background: var(--green-soft); color: var(--green-deep); }
+    .example-btn:active { transform: translateY(1px); }
+    .examples-hint { flex: 1 1 120px; margin-left: auto; color: var(--muted); font-size: 10.5px; line-height: 1.35; text-align: right; }
+
+    .ring-list { list-style: none; display: flex; flex-direction: column; gap: 9px; margin: 14px 0 0; padding: 0; }
+    .ring-card {
+      position: relative;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--surface);
+      transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease;
+    }
+    .ring-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--ring-color); }
+    .ring-card:focus { outline: none; }
+    .ring-card:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+    .ring-card:focus-within { border-color: var(--line-strong); box-shadow: 0 0 0 3px rgba(202, 82, 58, .08); }
+    .ring-card.is-hidden-ring { background: #f7f2e9; }
+    .ring-card.is-hidden-ring .ring-name { color: var(--muted); }
+    .ring-card.is-hidden-ring::before { opacity: .32; }
+
+    .ring-head { display: flex; align-items: center; gap: 10px; padding: 11px 10px 0 15px; }
+    .ring-index { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; background: #eef0e7; color: var(--ink-soft); font: 700 11px/1 var(--font-mono); }
+    .ring-title { flex: 1 1 auto; min-width: 0; }
+    .ring-name { margin: 0; overflow: hidden; color: var(--ink); font: 600 14px/1.25 var(--font-ui); white-space: nowrap; text-overflow: ellipsis; }
+    .ring-meta { margin: 2px 0 0; overflow: hidden; color: var(--muted); font-size: 10.5px; line-height: 1.35; white-space: nowrap; text-overflow: ellipsis; }
+    .ring-tools { display: flex; align-items: center; gap: 1px; flex: none; }
+    .icon-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      width: 29px;
+      height: 29px;
+      padding: 0;
+      border: 1px solid transparent;
+      border-radius: 50%;
+      background: transparent;
+      color: var(--muted);
+      font: 500 18px/1 var(--font-ui);
+      transition: background-color .15s ease, color .15s ease;
+    }
+    .icon-btn:hover:not(:disabled) { background: var(--green-soft); color: var(--green-deep); }
+    .icon-btn[data-act="delete"]:hover:not(:disabled) { background: var(--coral-soft); color: var(--coral); }
+    .icon-btn:disabled { opacity: .28; }
+
+    .ring-body { display: flex; flex-wrap: wrap; align-items: center; gap: 9px 16px; padding: 7px 12px 10px 15px; }
+    .ring-visible { display: inline-flex; align-items: center; gap: 7px; flex: none; color: var(--ink-soft); font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+    input.switch {
+      position: relative;
+      display: inline-block;
+      flex: none;
+      width: 34px;
+      height: 20px;
+      margin: 0;
+      border: 1px solid var(--line-strong);
+      border-radius: 999px;
+      appearance: none;
+      -webkit-appearance: none;
+      background: var(--surface-2);
+      cursor: pointer;
+      transition: background-color .16s ease, border-color .16s ease;
+    }
+    input.switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border: 1px solid var(--line);
+      border-radius: 50%;
+      background: #fffdf8;
+      box-shadow: 0 2px 4px rgba(31, 51, 58, .16);
+      transition: transform .16s ease, border-color .16s ease;
+    }
+    input.switch:checked { border-color: var(--green); background: var(--green); }
+    input.switch:checked::after { transform: translateX(14px); border-color: transparent; }
+
+    .control-label { color: var(--muted); font: 700 9.5px/1.3 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+    .ring-thickness { display: flex; flex: 1 1 180px; align-items: center; gap: 8px; min-width: 150px; }
+    .ring-thickness input[type="range"] { flex: 1 1 70px; min-width: 60px; height: 22px; margin: 0; accent-color: var(--ring-color); cursor: pointer; }
+    .range-out { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--ink); font: 700 11px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+    .ring-color { display: inline-flex; align-items: center; gap: 7px; flex: none; cursor: pointer; }
+    input.ring-color-input { width: 27px; height: 27px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 50%; background: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
+    input.ring-color-input::-webkit-color-swatch-wrapper { padding: 0; }
+    input.ring-color-input::-webkit-color-swatch { border: 1px solid rgba(31, 51, 58, .14); border-radius: 50%; }
+    input.ring-color-input::-moz-color-swatch { border: 0; border-radius: 50%; }
+
+    .ring-empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--line-strong); border-radius: 14px; background: var(--surface-2); color: var(--muted); font-size: 12px; line-height: 1.55; }
+    .add-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 13px; }
+    .add-help { margin: 8px 2px 0; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 9px 15px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--ink);
+      font: 600 12px/1.25 var(--font-ui);
+      white-space: nowrap;
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .15s ease;
+    }
+    .btn:hover:not(:disabled) { background: rgba(31, 51, 58, .06); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: .36; }
+    .btn-soft { border-color: var(--line); background: var(--surface-2); color: var(--ink-soft); }
+    .btn-soft:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface); color: var(--ink); }
+    .btn-outline { border-color: var(--line-strong); background: rgba(251, 248, 242, .55); color: var(--ink); }
+    .btn-outline:hover:not(:disabled) { border-color: var(--ink-soft); background: var(--surface); }
+    .btn-primary { border-color: var(--ink); background: var(--ink); color: #fbf6ec; box-shadow: 0 7px 16px rgba(31, 51, 58, .15); }
+    .btn-primary:hover:not(:disabled) { border-color: var(--green-deep); background: var(--green-deep); color: #fffaf1; }
+
+    .add-error {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 11px;
+      padding: 9px 8px 9px 13px;
+      border: 1px solid #e4b4a4;
+      border-radius: 12px;
+      background: #f8e3da;
+      color: #7d3020;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    .add-error #addErrorText { min-width: 0; overflow-wrap: anywhere; }
+    .error-close {
+      flex: none;
+      display: grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: #7d3020;
+      font: 400 18px/1 var(--font-ui);
+    }
+    .error-close:hover { background: rgba(125, 48, 32, .1); }
+
+    .sheet-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 18px; margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--line); }
+    .storage-note { flex: 1 1 240px; margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+    .foot-actions { display: flex; justify-content: flex-end; gap: 8px; flex: none; }
+
+    .context-menu {
+      position: fixed;
+      z-index: 80;
+      min-width: 218px;
+      padding: 6px;
+      border: 1px solid rgba(255, 255, 255, .5);
+      border-radius: 14px;
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, .42);
+      font-size: 12px;
+      user-select: none;
+    }
+    .context-menu .menu-note { margin: 5px 8px 4px; color: var(--muted); font: 700 9px/1.35 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; }
+    .context-menu .menu-check { display: flex; align-items: center; gap: 7px; padding: 5px 9px; color: var(--ink-soft); font-size: 11.5px; }
+    .context-menu .menu-check span:first-child { color: var(--green); font-weight: 700; }
+    .context-menu .menu-sep { height: 1px; margin: 4px 4px; background: var(--line); }
+    .context-menu button { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 9px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); font: 600 12px/1.25 var(--font-ui); text-align: left; }
+    .context-menu button:hover, .context-menu button:focus-visible { background: var(--green-soft); color: var(--green-deep); outline: none; }
+    .context-menu button .menu-arrow { color: var(--coral); font-size: 16px; line-height: 1; }
+    .context-menu button .menu-text { display: inline-flex; align-items: center; gap: 6px; }
+    .context-menu button .menu-tick { display: inline-block; width: 12px; flex: none; color: var(--green); font-weight: 700; }
+    .context-menu button[aria-checked="false"] .menu-tick { visibility: hidden; }
+    .context-menu button .menu-state { flex: none; color: var(--muted); font: 600 10.5px/1 var(--font-ui); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      z-index: 90;
+      max-width: min(92vw, 520px);
+      padding: 10px 16px;
+      border-radius: 12px;
+      background: #f1eadd;
+      color: var(--ink);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, .35);
+      font-size: 12px;
+      line-height: 1.4;
+      opacity: 0;
+      transform: translate(-50%, 12px);
+      transition: opacity .2s ease, transform .2s ease;
+      pointer-events: none;
+    }
+    .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+    .toast.is-error { background: #7d3023; color: #fff5e8; }
+
+    .fatal { width: min(640px, calc(100% - 32px)); margin: 48px auto; padding: 18px 20px; border: 1px solid #e4b4a4; border-radius: 16px; background: #f8e3da; color: #7d3020; font-size: 13px; line-height: 1.5; }
+
+    @media (min-width: 1321px) {
+      .stage { padding-bottom: 16px; }
+      .sheet { display: flex; flex-direction: column; max-height: calc(100vh - 108px); }
+      .sheet > :not(.ring-list) { flex: none; }
+      .ring-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+      .ring-list > li { flex: none; }
+      .ring-list::-webkit-scrollbar { width: 10px; }
+      .ring-list::-webkit-scrollbar-thumb { background: #c3b8a7; border: 2px solid var(--paper); border-radius: 99px; }
+    }
+    @media (max-width: 1320px) {
+      .stage { grid-template-columns: minmax(0, 1fr); width: min(780px, calc(100% - 32px)); gap: 14px; }
+      .masthead { width: min(780px, calc(100% - 32px)); padding-top: 16px; }
+      .watch { position: static; }
+    }
+    @media (max-width: 560px) {
+      .stage, .masthead { width: calc(100% - 20px); }
+      .masthead { padding: 14px 0 8px; gap: 8px; }
+      .sheet { padding: 20px 15px 16px; border-radius: 22px; }
+      .sheet h2 { font-size: 30px; }
+      .ring-head { padding-left: 13px; gap: 8px; }
+      .ring-body { padding-left: 13px; gap: 8px 10px; }
+      .ring-thickness { flex: 1 1 120px; min-width: 110px; gap: 6px; }
+      .ring-color { gap: 6px; }
+      .ring-tools .icon-btn { width: 27px; height: 27px; }
+      .sheet-foot { align-items: stretch; }
+      .foot-actions { width: 100%; }
+      .foot-actions .btn { flex: 1 1 0; }
+      .dial-viewport { height: clamp(360px, 58vh, 580px); border-radius: 20px; }
+      .dial-hint { white-space: normal; justify-content: center; text-align: center; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+      html { scroll-behavior: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand" aria-label="W–Clock Бумага">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+        <circle cx="20" cy="20" r="17.5" fill="#fbf8f2" stroke="#fcf2df" stroke-width="1.5" opacity=".92"/>
+        <path d="M20 11.5V6.5M20 33.5V28.5M11.5 20H6.5M33.5 20H28.5" stroke="#93a9a1" stroke-width="1"/>
+        <path d="M20 20L20 8.5" stroke="#d66144" stroke-width="2" stroke-linecap="round"/>
+        <path d="M20 17.5L23.4 20L20 22.5L16.6 20Z" fill="#d66144"/>
+        <circle cx="20" cy="20" r="2.2" fill="#4fae8e"/>
+      </svg>
+      <span class="brand-word">W–CLOCK</span>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <span class="brand-tag">Бумага</span>
+    </div>
+    <p class="mast-note">Локальный макет <span class="sep" aria-hidden="true">·</span> без сети</p>
+  </header>
+
+  <main class="stage">
+    <h1 class="visually-hidden">W–Clock «Бумага» — макет диалога расписаний и колец</h1>
+
+    <section class="watch" aria-label="Живой недельный циферблат «Бумага»">
+      <p class="watch-kicker"><span class="dot" aria-hidden="true"></span>Живой циферблат <span aria-hidden="true">·</span> МСК</p>
+      <div class="dial-viewport" id="dialViewport" tabindex="0" role="region" aria-label="Циферблат с кольцами. Область прокручивается в любую сторону." aria-describedby="scrollNote">
+        <div class="dial-surface">
+          <div class="dial-wrap" id="dialWrap"></div>
+        </div>
+      </div>
+      <div class="dial-metrics" role="status" aria-live="polite" aria-atomic="true">
+        <p class="diameter-chip" id="diameterChip" title="Диаметр циферблата"><span class="diameter-word">Диаметр</span><strong id="diameterValue">640</strong><span class="diameter-unit">px</span></p>
+        <span class="dial-count" id="dialCount">1 кольцо</span>
+      </div>
+      <p class="scroll-note" id="scrollNote" hidden>Циферблат не помещается целиком — прокрутите его область, чтобы увидеть все края.</p>
+      <button class="dial-hint" id="dialHint" type="button" title="Открыть диалог расписаний — как по правой кнопке мыши">
+        <kbd>ПКМ</kbd><span>по циферблату</span><span class="hint-arrow" aria-hidden="true">→</span><u>Расписания</u>
+      </button>
+      <p class="dial-warning" id="dialWarning" role="status" hidden></p>
+    </section>
+
+    <section class="sheet" id="scheduleDialog" aria-labelledby="dialogTitle">
+      <header class="sheet-head">
+        <div class="sheet-title">
+          <p class="kicker">Часы <span aria-hidden="true">·</span> <span class="accent">Расписания</span></p>
+          <h2 id="dialogTitle" tabindex="-1">Кольца расписаний</h2>
+          <p class="lede">Кольца ложатся в белое поле за красной дугой и растут наружу. Верхнее в списке — наружное.</p>
+        </div>
+        <p class="save-state" id="saveState" data-state="initial" role="status" aria-live="polite"><i aria-hidden="true"></i><span id="saveStateText">…</span></p>
+      </header>
+
+      <div class="countdown-row">
+        <div class="countdown-copy">
+          <label for="countdownSelect">Центральный отсчёт</label>
+          <span class="countdown-hint">одно кольцо или без</span>
+        </div>
+        <select id="countdownSelect"></select>
+      </div>
+
+      <div class="view-row">
+        <div class="view-copy">
+          <span class="view-title" id="minuteArcTitle">Красная дуга недели</span>
+          <span class="view-hint">сохраняется сразу · ПКМ по циферблату · кольца не сдвигаются</span>
+        </div>
+        <label class="view-toggle">
+          <input class="switch" id="minuteArcSwitch" type="checkbox" role="switch" aria-labelledby="minuteArcTitle">
+          <span id="minuteArcLabel">Видно</span>
+        </label>
+      </div>
+
+      <div class="examples" role="group" aria-label="Быстрые примеры числа колец">
+        <span class="examples-label">Быстрые примеры</span>
+        <button class="example-btn" type="button" data-example="0" aria-label="Пример: 0 колец">0</button>
+        <button class="example-btn" type="button" data-example="1" aria-label="Пример: 1 кольцо">1</button>
+        <button class="example-btn" type="button" data-example="5" aria-label="Пример: 5 колец">5</button>
+        <button class="example-btn" type="button" data-example="12" aria-label="Пример: 12 колец">12</button>
+        <span class="examples-hint">число колец · заменяют черновик</span>
+      </div>
+
+      <ol class="ring-list" id="ringList" aria-label="Кольца: сверху наружное, снизу внутреннее"></ol>
+
+      <div class="add-row">
+        <button class="btn btn-soft" id="btnWork" type="button" title="Добавить пример расписания: будни 09:00–18:00 по Москве">+ Пример «Рабочее время»</button>
+        <button class="btn btn-soft" id="btnImport" type="button" title="Добавить расписание из JSON-файла с проверкой Engine.validate">+ JSON-файл…</button>
+        <input id="fileInput" type="file" accept=".json,application/json" hidden>
+      </div>
+      <p class="add-help">JSON проверяется до добавления. Ошибка не меняет текущие кольца.</p>
+
+      <div class="add-error" id="addError" role="alert" hidden>
+        <span id="addErrorText"></span>
+        <button class="error-close" id="addErrorClose" type="button" aria-label="Скрыть сообщение об ошибке">×</button>
+      </div>
+
+      <footer class="sheet-foot">
+        <p class="storage-note" id="storageNote">Копии расписаний и настройки колец — в этом браузере. Исходные JSON не меняются.</p>
+        <div class="foot-actions">
+          <button class="btn btn-outline" id="btnCancel" type="button" disabled>Отмена</button>
+          <button class="btn btn-primary" id="btnApply" type="button" disabled>Применить</button>
+        </div>
+      </footer>
+    </section>
+  </main>
+
+  <div class="context-menu" id="contextMenu" role="menu" aria-label="Меню циферблата" hidden>
+    <p class="menu-note" role="presentation">Циферблат «Бумага»</p>
+    <div class="menu-check" role="menuitemradio" aria-checked="true" aria-disabled="true"><span aria-hidden="true">✓</span> Бумага</div>
+    <div class="menu-sep" role="separator"></div>
+    <button id="menuMinuteArc" type="button" role="menuitemcheckbox" aria-checked="true">
+      <span class="menu-text"><span class="menu-tick" aria-hidden="true">✓</span>Красная дуга недели</span>
+      <span class="menu-state" id="menuMinuteArcState">вкл</span>
+    </button>
+    <div class="menu-sep" role="separator"></div>
+    <button id="menuSchedules" type="button" role="menuitem"><span>Расписания…</span><span class="menu-arrow" aria-hidden="true">›</span></button>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <div class="fatal" id="fatal" role="alert" hidden></div>
+  <noscript><p class="fatal">Для макета включите JavaScript.</p></noscript>
+
+  <script src="calendars.js"></script>
+  <script src="engine.js"></script>
+  <script>
+(function () {
+  "use strict";
+
+  var Engine = window.Engine;
+  var fatalEl = document.getElementById("fatal");
+  if (!Engine || typeof Engine.demo !== "function" || typeof Engine.validate !== "function" || typeof Engine.preview !== "function") {
+    fatalEl.hidden = false;
+    fatalEl.textContent = "Не удалось запустить макет: не загружен window.Engine. Нужны файлы calendars.js и engine.js рядом с inner-rings.html.";
+    return;
+  }
+
+  var STORAGE_KEY = "wclock.inner-rings.v1";
+  // Базовый диаметр «Бумаги» D=640; здесь 1 единица SVG = 1 экранный px.
+  var BASE_D = 640;
+  var FIELD_EDGE = 313;           // край белого поля при базе 640
+  var MINUTE_ARC_R = 264;         // радиус красной дуги недели; сразу за ней — белое поле
+  var RING_GAP = 4;
+  var RING_START = MINUTE_ARC_R + RING_GAP;
+  var WEEK = 10080;
+  var DAY = 1440;
+  var INK = "#23313a";
+  var RED = "#cc4127";
+  var GREEN = "#007862";
+  var SHORT = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
+  var FULL = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"];
+  var COUNTRY = { CN: "Китай", RU: "Россия", NONE: "без календаря" };
+  var ZONE = { UTC: "UTC", "Europe/Moscow": "МСК", "Asia/Shanghai": "UTC+8" };
+  var HEX = /^#[0-9A-Fa-f]{6}$/;
+  var ID_RE = /^[A-Za-z0-9_-]+$/;
+  var EXAMPLE_COLORS = [
+    "#328260", "#b95337", "#2f6c8f", "#a9851f", "#75529b", "#177c86",
+    "#8b4a70", "#5d7078", "#7c8b3a", "#b06a3a", "#3f5e9a", "#8f3c4f"
+  ];
+
+  var els = {
+    fatal: fatalEl,
+    dialWrap: document.getElementById("dialWrap"),
+    dialViewport: document.getElementById("dialViewport"),
+    scrollNote: document.getElementById("scrollNote"),
+    dialHint: document.getElementById("dialHint"),
+    dialWarning: document.getElementById("dialWarning"),
+    sheet: document.getElementById("scheduleDialog"),
+    dialogTitle: document.getElementById("dialogTitle"),
+    saveState: document.getElementById("saveState"),
+    saveStateText: document.getElementById("saveStateText"),
+    countdownSelect: document.getElementById("countdownSelect"),
+    minuteArcSwitch: document.getElementById("minuteArcSwitch"),
+    minuteArcLabel: document.getElementById("minuteArcLabel"),
+    diameterChip: document.getElementById("diameterChip"),
+    diameterValue: document.getElementById("diameterValue"),
+    dialCount: document.getElementById("dialCount"),
+    examples: document.querySelector(".examples"),
+    ringList: document.getElementById("ringList"),
+    btnWork: document.getElementById("btnWork"),
+    btnImport: document.getElementById("btnImport"),
+    fileInput: document.getElementById("fileInput"),
+    addError: document.getElementById("addError"),
+    addErrorText: document.getElementById("addErrorText"),
+    addErrorClose: document.getElementById("addErrorClose"),
+    storageNote: document.getElementById("storageNote"),
+    btnApply: document.getElementById("btnApply"),
+    btnCancel: document.getElementById("btnCancel"),
+    contextMenu: document.getElementById("contextMenu"),
+    menuSchedules: document.getElementById("menuSchedules"),
+    menuMinuteArc: document.getElementById("menuMinuteArc"),
+    menuMinuteArcState: document.getElementById("menuMinuteArcState"),
+    toast: document.getElementById("toast")
+  };
+
+  var committed = null;
+  var draft = null;
+  var persisted = false;
+  var storageOk = true;
+  var idSeq = 0;
+  var exampleSeq = 0;
+  var toastTimer = 0;
+  var menuReturnFocus = null;
+  var dialShiftX = 0;
+  var dialShiftY = 0;
+
+  // ---------- small helpers ----------
+
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  function isObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+  function hasOwn(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+  function pad2(n) { return n < 10 ? "0" + n : String(n); }
+  function errText(err) { return String(err && err.message ? err.message : err); }
+  function esc(value) {
+    return String(value).replace(/[&<>"]/g, function (ch) {
+      if (ch === "&") return "&amp;";
+      if (ch === "<") return "&lt;";
+      if (ch === ">") return "&gt;";
+      return "&quot;";
+    });
+  }
+  function fmt(n) { return String(Math.round(n * 1000) / 1000); }
+  function shorten(value, max) {
+    value = String(value);
+    return value.length > max ? value.slice(0, max - 1) + "…" : value;
+  }
+  function reducedMotion() {
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  // ---------- Moscow time and geometry ----------
+
+  function mskMinute(ms) {
+    var d = new Date(ms + 3 * 3600000);
+    var day = (d.getUTCDay() + 6) % 7;
+    return day * DAY + d.getUTCHours() * 60 + d.getUTCMinutes();
+  }
+
+  function pointAt(minute, radius) {
+    var a = minute * Math.PI * 2 / WEEK;
+    return [Math.sin(a) * radius, -Math.cos(a) * radius];
+  }
+  function xy(p) { return fmt(p[0]) + " " + fmt(p[1]); }
+
+  function arcMarkup(a, b, radius, width, color) {
+    if (!(b > a)) return "";
+    if (b - a >= WEEK - 0.001) {
+      return '<circle r="' + fmt(radius) + '" fill="none" stroke="' + color + '" stroke-width="' + fmt(width) + '"/>';
+    }
+    var p1 = pointAt(a, radius);
+    var p2 = pointAt(b, radius);
+    var large = (b - a) > WEEK / 2 ? 1 : 0;
+    return '<path fill="none" stroke="' + color + '" stroke-width="' + fmt(width) + '" d="M' + xy(p1) +
+      ' A' + fmt(radius) + " " + fmt(radius) + " 0 " + large + " 1 " + xy(p2) + '"/>';
+  }
+
+  function ringStroke(thickness) { return Number(thickness) * (BASE_D / 640); }
+
+  function computeLayout(visible) {
+    var slots = {};
+    var cursor = RING_START;
+    for (var i = visible.length - 1; i >= 0; i -= 1) {
+      var sw = ringStroke(visible[i].thickness);
+      slots[visible[i].id] = { center: cursor + sw / 2, width: sw };
+      cursor += sw + RING_GAP;
+    }
+    // Внешний край: max(313, 264 + 4 + Σ(t + 4)); сторона — 640 + 2·(край − 313).
+    var edge = Math.max(FIELD_EDGE, cursor);
+    return {
+      slots: slots,
+      edge: edge,
+      side: BASE_D + 2 * (edge - FIELD_EDGE),
+      tip: edge - 7,
+      count: visible.length
+    };
+  }
+
+  // ---------- state shape ----------
+
+  function ringById(id) {
+    if (!id) return null;
+    for (var i = 0; i < draft.rings.length; i += 1) {
+      if (draft.rings[i].id === id) return draft.rings[i];
+    }
+    return null;
+  }
+  function ringIndex(id) {
+    for (var i = 0; i < draft.rings.length; i += 1) {
+      if (draft.rings[i].id === id) return i;
+    }
+    return -1;
+  }
+  function isDirty() { return JSON.stringify(draft) !== JSON.stringify(committed); }
+
+  function normalizeState(raw) {
+    if (!isObject(raw) || raw.v !== 1 || !isObject(raw.sources) || !Array.isArray(raw.rings)) return null;
+    var rawCountdown = raw.countdown;
+    if (!(rawCountdown === null || rawCountdown === undefined || typeof rawCountdown === "string")) return null;
+    if (!(raw.showMinuteArc === undefined || typeof raw.showMinuteArc === "boolean")) return null;
+
+    var out = { v: 1, sources: Object.create(null), rings: [], countdown: typeof rawCountdown === "string" ? rawCountdown : null, showMinuteArc: raw.showMinuteArc !== false };
+    var seen = Object.create(null);
+    var i;
+    for (i = 0; i < raw.rings.length; i += 1) {
+      var r = raw.rings[i];
+      if (!isObject(r)) return null;
+      if (typeof r.id !== "string" || !ID_RE.test(r.id) || seen[r.id]) return null;
+      if (typeof r.sourceId !== "string" || !ID_RE.test(r.sourceId) || !hasOwn(raw.sources, r.sourceId)) return null;
+      if (typeof r.visible !== "boolean") return null;
+      if (typeof r.thickness !== "number" || !Number.isInteger(r.thickness) || r.thickness < 1 || r.thickness > 8) return null;
+      if (typeof r.color !== "string" || !HEX.test(r.color)) return null;
+
+      seen[r.id] = true;
+      if (!hasOwn(out.sources, r.sourceId)) {
+        var valid;
+        try { valid = Engine.validate(clone(raw.sources[r.sourceId])); }
+        catch (err) { return null; }
+        out.sources[r.sourceId] = valid;
+      }
+      out.rings.push({
+        id: r.id,
+        sourceId: r.sourceId,
+        visible: r.visible,
+        thickness: r.thickness,
+        color: r.color.toLowerCase()
+      });
+    }
+    var center = null;
+    for (i = 0; i < out.rings.length; i += 1) {
+      if (out.rings[i].id === out.countdown) { center = out.rings[i]; break; }
+    }
+    if (!center || !center.visible) out.countdown = null;
+    return out;
+  }
+
+  function defaultState() {
+    var demo = Engine.validate(clone(Engine.demo()));
+    return {
+      v: 1,
+      sources: { "s-demo": demo },
+      rings: [{ id: "r-demo", sourceId: "s-demo", visible: true, thickness: 4, color: demo.color.toLowerCase() }],
+      countdown: "r-demo",
+      showMinuteArc: true
+    };
+  }
+
+  function makeWorkTime() {
+    var cal = window.Calendars && window.Calendars.RU;
+    var ok = cal && Array.isArray(cal.years) && Array.isArray(cal.holidays) && Array.isArray(cal.workdays);
+    var week = [];
+    for (var i = 0; i < 7; i += 1) {
+      week.push(i < 5 ? [[540, 1080]] : []);
+    }
+    return {
+      type: "w-clock.schedule",
+      version: 1,
+      name: "Рабочее время",
+      color: "#2f6c8f",
+      enabled: true,
+      countdown: false,
+      timeZone: "Europe/Moscow",
+      calendar: {
+        country: ok ? "RU" : "NONE",
+        years: ok ? cal.years.slice() : [],
+        holidays: ok ? cal.holidays.slice() : [],
+        workdays: ok ? cal.workdays.slice() : [],
+        useWorkdays: !!ok
+      },
+      week: week,
+      holiday: [],
+      workday: [[540, 1080]],
+      exceptions: []
+    };
+  }
+
+  function newId(prefix) {
+    var id;
+    do {
+      idSeq += 1;
+      id = prefix + "-" + Date.now().toString(36) + "-" + idSeq.toString(36);
+    } while (ringIndex(id) !== -1 || hasOwn(draft.sources, id));
+    return id;
+  }
+
+  // ---------- preview ----------
+
+  function previewOf(ring, now) {
+    try { return Engine.preview(draft.sources[ring.sourceId], now); }
+    catch (err) { return null; }
+  }
+
+  function countdownLine(src, p) {
+    if (!p) return "Отсчёт недоступен";
+    if (src.enabled === false) return "Расписание выключено";
+    if (p.until === null || typeof p.until !== "number") return p.active ? "Действует всегда" : "Не действует";
+    var text = Math.floor(p.until / 60) + " ч " + (p.until % 60) + " мин";
+    return (p.active ? "До конца " : "До начала ") + text;
+  }
+
+  function buildDial(now, previews, layout, visible) {
+    var minute = mskMinute(now);
+    var hour = minute / 60;
+    var dayIdx = Math.floor(hour / 24);
+    var hh = Math.floor(hour) % 24;
+    var mm = minute % 60;
+    var percent = (Math.round((minute % DAY) * 25 / 36) / 10).toFixed(1).replace(".", ",");
+    var clock = pad2(hh) + ":" + pad2(mm);
+    var i, j;
+
+    var centerRing = ringById(draft.countdown);
+    var centerSrc = centerRing ? draft.sources[centerRing.sourceId] : null;
+    var centerP = centerRing ? previews[centerRing.id] : null;
+
+    var countText = "";
+    var countName = "";
+    if (centerRing && centerSrc) {
+      countName = shorten(centerSrc.name, 24).toUpperCase();
+      countText = countdownLine(centerSrc, centerP);
+    }
+
+    var labelText = FULL[dayIdx] + ", " + clock + " МСК. Прошло " + percent + "% суток.";
+    if (centerRing && centerSrc) {
+      labelText += " " + countText + " — " + centerSrc.name + ".";
+      if (centerP && centerP.warning) labelText += " " + centerP.warning;
+    }
+    labelText += " Колец видно: " + layout.count + ". Диаметр " + fmt(layout.side) + " px.";
+
+    var side = layout.side;
+    var half = side / 2;
+    var s = '<svg class="dial-svg" width="' + fmt(side) + '" height="' + fmt(side) +
+      '" viewBox="' + (-half) + " " + (-half) + " " + side + " " + side +
+      '" data-edge="' + fmt(layout.edge) + '" data-tip="' + fmt(layout.tip) +
+      '" role="img" aria-label="' + esc(labelText) + '">';
+
+    // Белое поле: бумажный диск до внешнего края (r313 при базе 640, дальше растёт с кольцами).
+    s += '<circle r="' + fmt(layout.edge) + '" fill="#fff9ee" stroke="#d8cfc0" stroke-width="1"/>';
+
+    // "Бумага": мягкая лента выбранного отсчёта, затем сегодняшние сутки.
+    if (centerP && centerP.segments) {
+      for (i = 0; i < centerP.segments.length; i += 1) {
+        s += arcMarkup(centerP.segments[i][0], centerP.segments[i][1], 210, 92, "#efe7d8");
+      }
+    }
+    s += arcMarkup(dayIdx * DAY, dayIdx * DAY + DAY, 210, 92, "#fee2cf");
+
+    // Тонкая лента дней перенесена внутрь, чтобы поле под кольцами оставалось белым.
+    for (i = 0; i < 7; i += 1) {
+      s += arcMarkup(i * DAY, i * DAY + 1435.2, 252, 6, "#ded8ca");
+    }
+
+    for (i = 0; i < 168; i += 1) {
+      var a, b;
+      if (i % 24 === 0) { a = 163; b = 258; }
+      else if (i % 6 === 0) { a = 232; b = 249; }
+      else { a = 241; b = 249; }
+      s += '<path stroke="#83796a" stroke-width="' + (i % 6 ? 1 : 2) + '" d="M' +
+        xy(pointAt(i * 60, a)) + " L" + xy(pointAt(i * 60, b)) + '"/>';
+    }
+    if (draft.showMinuteArc && minute > 0) s += arcMarkup(0, minute, MINUTE_ARC_R, 5, RED);
+
+    for (i = 0; i < visible.length; i += 1) {
+      var ring = visible[i];
+      var slot = layout.slots[ring.id];
+      var p = previews[ring.id];
+      var src = draft.sources[ring.sourceId];
+      var dim = src.enabled === false ? ' opacity="0.33"' : "";
+      s += '<g class="ring-layer" data-ring-id="' + esc(ring.id) + '"' + dim + '>';
+      s += '<circle r="' + fmt(slot.center) + '" fill="none" stroke="' + ring.color +
+        '" stroke-opacity="0.24" stroke-width="' + fmt(slot.width) + '"/>';
+      if (p && p.segments) {
+        for (j = 0; j < p.segments.length; j += 1) {
+          s += arcMarkup(p.segments[j][0], p.segments[j][1], slot.center, slot.width, ring.color);
+        }
+      }
+      s += "</g>";
+    }
+
+    var innerP = pointAt(minute, 160);
+    var outerP = pointAt(minute, 230);
+    var tipP = pointAt(minute, layout.tip);
+    s += '<path stroke="' + RED + '" stroke-width="4" fill="none" d="M0 0 L' + xy(innerP) +
+      " M" + xy(outerP) + " L" + xy(tipP) + '"/>';
+    s += '<circle r="10" fill="' + RED + '"/>';
+    s += '<circle cx="' + fmt(tipP[0]) + '" cy="' + fmt(tipP[1]) + '" r="13" fill="#ffb36b" opacity=".28"/>';
+    s += '<circle cx="' + fmt(tipP[0]) + '" cy="' + fmt(tipP[1]) + '" r="7" fill="' + RED +
+      '" stroke="#fff9ee" stroke-width="3"/>';
+    s += '<circle r="134" fill="#fff9ee"/>';
+
+    for (i = 0; i < 7; i += 1) {
+      var lp = pointAt(i * DAY + 720, 199);
+      s += '<text x="' + fmt(lp[0]) + '" y="' + fmt(lp[1] + 9) + '" fill="' + (i === dayIdx ? RED : INK) +
+        '" text-anchor="middle" font-size="26">' + SHORT[i] + "</text>";
+    }
+    s += '<text x="0" y="-53" fill="' + INK + '" text-anchor="middle" font-size="28">' + SHORT[dayIdx] + "</text>";
+    s += '<text x="0" y="5" fill="' + INK + '" text-anchor="middle" font-size="52">' + clock + "</text>";
+    s += '<text x="0" y="48" fill="' + INK + '" text-anchor="middle" font-size="18">Прошло ' + percent + "% суток</text>";
+    if (centerRing && centerSrc) {
+      s += '<text x="0" y="67" fill="#40545a" text-anchor="middle" font-size="9.5" font-weight="700" letter-spacing="1.1" font-family="Segoe UI, system-ui, sans-serif">' +
+        esc(countName) + "</text>";
+      s += '<text x="0" y="86" fill="' + GREEN + '" text-anchor="middle" font-size="17">' + esc(countText) + "</text>";
+    }
+    s += "</svg>";
+    return s;
+  }
+
+  function renderWarnings(previews) {
+    var seen = {};
+    var list = [];
+    for (var i = 0; i < draft.rings.length; i += 1) {
+      var ring = draft.rings[i];
+      if (!ring.visible && ring.id !== draft.countdown) continue;
+      var p = previews[ring.id];
+      if (p && p.warning && !seen[p.warning]) {
+        seen[p.warning] = true;
+        list.push(p.warning);
+      }
+    }
+    if (list.length) {
+      els.dialWarning.hidden = false;
+      els.dialWarning.textContent = list.join(" ");
+    } else {
+      els.dialWarning.hidden = true;
+      els.dialWarning.textContent = "";
+    }
+  }
+
+  function updateScrollNote() {
+    var vp = els.dialViewport;
+    var over = vp.scrollWidth > vp.clientWidth + 1 || vp.scrollHeight > vp.clientHeight + 1;
+    els.scrollNote.hidden = !over;
+  }
+
+  function centerPoint() {
+    var svg = els.dialWrap.querySelector("svg");
+    if (!svg) return null;
+    var a = svg.getBoundingClientRect();
+    var b = els.dialViewport.getBoundingClientRect();
+    return [a.left + a.width / 2 - b.left, a.top + a.height / 2 - b.top];
+  }
+
+  function applyDialShift() {
+    if (Math.abs(dialShiftX) < 0.001 && Math.abs(dialShiftY) < 0.001) els.dialWrap.style.transform = "";
+    else els.dialWrap.style.transform = "translate(" + dialShiftX + "px, " + dialShiftY + "px)";
+  }
+
+  // Сохраняет положение центра циферблата на экране при росте или усадке наружу.
+  // scrollLeft в Chromium целочислен, поэтому остаток < 1px гасим дробным сдвигом.
+  function settleScroll(anchor) {
+    if (!anchor) return;
+    var svg = els.dialWrap.querySelector("svg");
+    if (!svg) return;
+    var a = svg.getBoundingClientRect();
+    var b = els.dialViewport.getBoundingClientRect();
+    var dx = (a.left + a.width / 2 - b.left) - anchor[0];
+    var dy = (a.top + a.height / 2 - b.top) - anchor[1];
+    if (Math.abs(dx) > 0.01) els.dialViewport.scrollLeft += dx;
+    if (Math.abs(dy) > 0.01) els.dialViewport.scrollTop += dy;
+    a = svg.getBoundingClientRect();
+    b = els.dialViewport.getBoundingClientRect();
+    var rx = (a.left + a.width / 2 - b.left) - anchor[0];
+    var ry = (a.top + a.height / 2 - b.top) - anchor[1];
+    if (Math.abs(rx) < 1 && Math.abs(ry) < 1) {
+      dialShiftX -= rx;
+      dialShiftY -= ry;
+      applyDialShift();
+    }
+  }
+
+  function centerViewport() {
+    var vp = els.dialViewport;
+    var svg = els.dialWrap.querySelector("svg");
+    if (!svg) return;
+    dialShiftX = 0;
+    dialShiftY = 0;
+    applyDialShift();
+    var b = vp.getBoundingClientRect();
+    var sbW = Math.max(0, vp.offsetWidth - vp.clientWidth);
+    var sbH = Math.max(0, vp.offsetHeight - vp.clientHeight);
+    // Естественный flex-центр Chrome квантуется по 1/64 px. Повторяем это,
+    // чтобы reload с любым числом колец давал тот же центр, что и старт с одним.
+    var targetX = Math.floor((b.width - sbW) / 2 * 64) / 64;
+    var targetY = Math.floor((b.height - sbH) / 2 * 64) / 64;
+    settleScroll([targetX, targetY]);
+    updateScrollNote();
+  }
+
+  function ringsWord(n) {
+    var n10 = n % 10;
+    var n100 = n % 100;
+    if (n10 === 1 && n100 !== 11) return n + " кольцо";
+    if (n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14)) return n + " кольца";
+    return n + " колец";
+  }
+
+  function updateDialMetrics(layout) {
+    var diameter = String(Math.round(layout.side));
+    var countText = ringsWord(layout.count);
+    var chipTitle = "Диаметр = 640 + 2 × (внешний край − 313). Внешний край r" +
+      fmt(layout.edge) + ", кончик стрелки r" + fmt(layout.tip) + ".";
+    if (els.diameterValue && els.diameterValue.textContent !== diameter) els.diameterValue.textContent = diameter;
+    if (els.dialCount && els.dialCount.textContent !== countText) els.dialCount.textContent = countText;
+    if (els.diameterChip && els.diameterChip.title !== chipTitle) els.diameterChip.title = chipTitle;
+  }
+
+  function renderPreview(nowMs) {
+    var now = typeof nowMs === "number" ? nowMs : Date.now();
+    var previews = {};
+    var visible = [];
+    var i;
+    for (i = 0; i < draft.rings.length; i += 1) {
+      previews[draft.rings[i].id] = previewOf(draft.rings[i], now);
+      if (draft.rings[i].visible) visible.push(draft.rings[i]);
+    }
+    var layout = computeLayout(visible);
+    els.dialWrap.innerHTML = buildDial(now, previews, layout, visible);
+    var svg = els.dialWrap.querySelector("svg");
+    if (svg) {
+      var side = svg.getAttribute("width");
+      els.dialWrap.style.width = side + "px";
+      els.dialWrap.style.height = side + "px";
+    }
+    updateDialMetrics(layout);
+    renderWarnings(previews);
+    updateScrollNote();
+  }
+
+  // ---------- dialog rendering ----------
+
+  function ringMeta(src) {
+    var parts = [ZONE[src.timeZone] || src.timeZone];
+    if (src.calendar.country === "NONE") parts.push("без календаря");
+    else {
+      parts.push(COUNTRY[src.calendar.country] || src.calendar.country);
+      if (src.calendar.years.length) parts.push(src.calendar.years.join(", "));
+    }
+    if (src.enabled === false) parts.push("расписание выключено");
+    return parts.join(" · ");
+  }
+
+  function iconButton(glyph, act, label, title) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "icon-btn";
+    b.textContent = glyph;
+    b.setAttribute("data-act", act);
+    b.setAttribute("aria-label", label);
+    b.title = title;
+    return b;
+  }
+
+  function renderRingList() {
+    while (els.ringList.firstChild) els.ringList.removeChild(els.ringList.firstChild);
+    var total = draft.rings.length;
+    for (var i = 0; i < total; i += 1) {
+      var ring = draft.rings[i];
+      var src = draft.sources[ring.sourceId];
+      var li = document.createElement("li");
+      li.className = "ring-card" + (ring.visible ? "" : " is-hidden-ring");
+      li.setAttribute("data-ring-id", ring.id);
+      li.setAttribute("data-visible", ring.visible ? "true" : "false");
+      li.tabIndex = -1;
+      li.style.setProperty("--ring-color", ring.color);
+
+      var head = document.createElement("div");
+      head.className = "ring-head";
+
+      var index = document.createElement("span");
+      index.className = "ring-index";
+      index.setAttribute("aria-hidden", "true");
+      index.textContent = String(i + 1);
+      head.appendChild(index);
+
+      var titleBox = document.createElement("div");
+      titleBox.className = "ring-title";
+      var nameEl = document.createElement("h3");
+      nameEl.className = "ring-name";
+      nameEl.textContent = src.name;
+      var metaEl = document.createElement("p");
+      metaEl.className = "ring-meta";
+      metaEl.textContent = ringMeta(src);
+      titleBox.appendChild(nameEl);
+      titleBox.appendChild(metaEl);
+      head.appendChild(titleBox);
+
+      var tools = document.createElement("div");
+      tools.className = "ring-tools";
+      var up = iconButton("↑", "up", "Кольцо «" + src.name + "»: выше — наружу", i === 0 ? "Верхнее кольцо уже наружное" : "Выше — наружу");
+      up.disabled = i === 0;
+      var down = iconButton("↓", "down", "Кольцо «" + src.name + "»: ниже — внутрь", i === total - 1 ? "Нижнее кольцо уже внутреннее" : "Ниже — внутрь");
+      down.disabled = i === total - 1;
+      var del = iconButton("×", "delete", "Удалить кольцо «" + src.name + "»", "Удалить кольцо");
+      tools.appendChild(up);
+      tools.appendChild(down);
+      tools.appendChild(del);
+      head.appendChild(tools);
+      li.appendChild(head);
+
+      var body = document.createElement("div");
+      body.className = "ring-body";
+
+      var visWrap = document.createElement("label");
+      visWrap.className = "ring-visible";
+      var vis = document.createElement("input");
+      vis.type = "checkbox";
+      vis.className = "switch";
+      vis.setAttribute("data-act", "visible");
+      vis.checked = ring.visible;
+      vis.setAttribute("aria-label", "Показывать кольцо «" + src.name + "» на циферблате");
+      vis.title = "Показывать кольцо на циферблате";
+      visWrap.appendChild(vis);
+      var visText = document.createElement("span");
+      visText.textContent = "Видно";
+      visWrap.appendChild(visText);
+      body.appendChild(visWrap);
+
+      var th = document.createElement("label");
+      th.className = "ring-thickness";
+      var thText = document.createElement("span");
+      thText.className = "control-label";
+      thText.textContent = "Толщина";
+      var range = document.createElement("input");
+      range.type = "range";
+      range.min = "1";
+      range.max = "8";
+      range.step = "1";
+      range.value = String(ring.thickness);
+      range.setAttribute("data-act", "thickness");
+      range.setAttribute("aria-label", "Толщина кольца «" + src.name + "», от 1 до 8");
+      var out = document.createElement("output");
+      out.className = "range-out";
+      out.setAttribute("data-role", "thickness-out");
+      out.textContent = String(ring.thickness);
+      th.appendChild(thText);
+      th.appendChild(range);
+      th.appendChild(out);
+      body.appendChild(th);
+
+      var col = document.createElement("label");
+      col.className = "ring-color";
+      var colText = document.createElement("span");
+      colText.className = "control-label";
+      colText.textContent = "Цвет";
+      var color = document.createElement("input");
+      color.type = "color";
+      color.className = "ring-color-input";
+      color.value = ring.color;
+      color.setAttribute("data-act", "color");
+      color.setAttribute("aria-label", "Цвет кольца «" + src.name + "»");
+      color.title = "Цвет кольца";
+      col.appendChild(colText);
+      col.appendChild(color);
+      body.appendChild(col);
+
+      li.appendChild(body);
+      els.ringList.appendChild(li);
+    }
+    if (total === 0) {
+      var empty = document.createElement("li");
+      empty.className = "ring-empty";
+      empty.textContent = "Колец нет. Добавьте расписание ниже или сохраните часы без колец.";
+      els.ringList.appendChild(empty);
+    }
+  }
+
+  function renderCountdownSelect() {
+    while (els.countdownSelect.firstChild) els.countdownSelect.removeChild(els.countdownSelect.firstChild);
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "Без отсчёта";
+    els.countdownSelect.appendChild(none);
+    if (draft.countdown) {
+      var currentCenter = ringById(draft.countdown);
+      if (!currentCenter || !currentCenter.visible) draft.countdown = null;
+    }
+    for (var i = 0; i < draft.rings.length; i += 1) {
+      var ring = draft.rings[i];
+      if (!ring.visible) continue;
+      var option = document.createElement("option");
+      option.value = ring.id;
+      option.textContent = String(i + 1) + " · " + draft.sources[ring.sourceId].name;
+      els.countdownSelect.appendChild(option);
+    }
+    els.countdownSelect.value = draft.countdown || "";
+  }
+
+  function refreshStatus() {
+    var dirty = isDirty();
+    els.saveState.dataset.state = dirty ? "dirty" : (persisted ? "saved" : "initial");
+    var text = dirty ? "Черновик · не применено" : (persisted ? "Сохранено в браузере" : "Демо · не сохранено");
+    if (els.saveStateText.textContent !== text) els.saveStateText.textContent = text;
+    els.btnApply.disabled = !dirty;
+    els.btnCancel.disabled = !dirty;
+  }
+
+  function syncMinuteArcControls() {
+    var on = draft.showMinuteArc !== false;
+    if (els.minuteArcSwitch) els.minuteArcSwitch.checked = on;
+    if (els.minuteArcLabel) els.minuteArcLabel.textContent = on ? "Видно" : "Скрыто";
+    if (els.menuMinuteArc) els.menuMinuteArc.setAttribute("aria-checked", on ? "true" : "false");
+    if (els.menuMinuteArcState) els.menuMinuteArcState.textContent = on ? "вкл" : "выкл";
+  }
+
+  function saveMinuteArc(on) {
+    var next = clone(committed);
+    next.showMinuteArc = on;
+    try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); }
+    catch (err) {
+      showToast("Не удалось сохранить настройку дуги: " + errText(err) + ". Изменение осталось в черновике.", true);
+      return false;
+    }
+    committed.showMinuteArc = on;
+    persisted = true;
+    storageOk = true;
+    updateStorageNote();
+    return true;
+  }
+
+  function setMinuteArc(on) {
+    on = !!on;
+    if (draft.showMinuteArc === on) return;
+    draft.showMinuteArc = on;
+    saveMinuteArc(on);
+    syncMinuteArcControls();
+    refreshStatus();
+    renderPreview(Date.now());
+  }
+
+  function renderStructure() {
+    renderRingList();
+    renderCountdownSelect();
+    syncMinuteArcControls();
+    renderPreview(Date.now());
+    refreshStatus();
+  }
+
+  function updateStorageNote() {
+    if (storageOk) {
+      els.storageNote.textContent = "Копии расписаний и настройки колец — в этом браузере. Исходные JSON не меняются.";
+    } else {
+      els.storageNote.textContent = "Хранилище браузера недоступно: изменения здесь живут до перезагрузки. Исходные JSON не меняются.";
+    }
+  }
+
+  // ---------- focus helpers ----------
+
+  function ringElement(id) {
+    var cards = els.ringList.children;
+    for (var i = 0; i < cards.length; i += 1) {
+      if (cards[i].getAttribute("data-ring-id") === id) return cards[i];
+    }
+    return null;
+  }
+
+  function revealRingCard(li) {
+    if (window.matchMedia && window.matchMedia("(min-width: 1321px)").matches) {
+      // На широком экране прокручиваем только список настроек, не всю страницу.
+      var lr = els.ringList.getBoundingClientRect();
+      var r = li.getBoundingClientRect();
+      if (r.top < lr.top) els.ringList.scrollTop -= (lr.top - r.top) + 8;
+      else if (r.bottom > lr.bottom) els.ringList.scrollTop += (r.bottom - lr.bottom) + 8;
+    } else if (li.scrollIntoView) {
+      li.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+    }
+  }
+
+  function focusRingCard(id, reveal) {
+    var li = ringElement(id);
+    if (!li) return;
+    try { li.focus({ preventScroll: true }); } catch (err) { li.focus(); }
+    if (reveal) revealRingCard(li);
+  }
+
+  function focusRingAction(id, act) {
+    var li = ringElement(id);
+    if (!li) return;
+    var b = li.querySelector('button[data-act="' + act + '"]');
+    if (!b || b.disabled) b = li.querySelector('button[data-act="down"]:not(:disabled)') || li.querySelector('button[data-act="up"]:not(:disabled)') || li.querySelector('button[data-act="delete"]:not(:disabled)');
+    if (b) {
+      try { b.focus({ preventScroll: true }); } catch (err) { b.focus(); }
+    } else {
+      try { li.focus({ preventScroll: true }); } catch (err2) { li.focus(); }
+    }
+  }
+
+  function focusDialogTitle() {
+    try { els.dialogTitle.focus({ preventScroll: true }); } catch (err) { els.dialogTitle.focus(); }
+  }
+
+  // ---------- toast and errors ----------
+
+  function showToast(message, isError) {
+    if (toastTimer) window.clearTimeout(toastTimer);
+    els.toast.textContent = message;
+    els.toast.className = "toast is-visible" + (isError ? " is-error" : "");
+    toastTimer = window.setTimeout(function () {
+      els.toast.className = "toast";
+      els.toast.textContent = "";
+      toastTimer = 0;
+    }, 3800);
+  }
+
+  function showAddError(message) {
+    els.addError.hidden = false;
+    els.addErrorText.textContent = message;
+  }
+  function clearAddError() {
+    els.addError.hidden = true;
+    els.addErrorText.textContent = "";
+  }
+
+  // ---------- mutations ----------
+
+  function addSchedule(schedule, lead) {
+    var valid;
+    try { valid = Engine.validate(clone(schedule)); }
+    catch (err) {
+      showAddError(lead + ": " + errText(err) + " Текущие кольца не изменены.");
+      return null;
+    }
+    var anchor = centerPoint();
+    var sourceId = newId("s");
+    var ringId = newId("r");
+    draft.sources[sourceId] = valid;
+    var ring = { id: ringId, sourceId: sourceId, visible: true, thickness: 4, color: valid.color.toLowerCase() };
+    draft.rings.push(ring);
+    clearAddError();
+    renderStructure();
+    settleScroll(anchor);
+    focusRingCard(ring.id, true);
+    return ring;
+  }
+
+  function moveRing(id, delta) {
+    var i = ringIndex(id);
+    var j = i + delta;
+    if (i < 0 || j < 0 || j >= draft.rings.length) return;
+    var anchor = centerPoint();
+    var tmp = draft.rings[i];
+    draft.rings[i] = draft.rings[j];
+    draft.rings[j] = tmp;
+    renderStructure();
+    settleScroll(anchor);
+    focusRingAction(id, delta < 0 ? "up" : "down");
+  }
+
+  function deleteRing(id) {
+    var i = ringIndex(id);
+    if (i < 0) return;
+    var removed = draft.rings[i];
+    var removedName = draft.sources[removed.sourceId].name;
+    var anchor = centerPoint();
+    draft.rings.splice(i, 1);
+    if (draft.countdown === id) draft.countdown = null;
+    var stillUsed = false;
+    for (var k = 0; k < draft.rings.length; k += 1) {
+      if (draft.rings[k].sourceId === removed.sourceId) { stillUsed = true; break; }
+    }
+    if (!stillUsed) delete draft.sources[removed.sourceId];
+    renderStructure();
+    settleScroll(anchor);
+    var next = draft.rings[Math.min(i, draft.rings.length - 1)];
+    if (next) focusRingCard(next.id, false);
+    else focusDialogTitle();
+    showToast("Кольцо «" + removedName + "» удалено из черновика.");
+  }
+
+  function onAddWorkTime() {
+    var obj;
+    try { obj = makeWorkTime(); Engine.validate(clone(obj)); }
+    catch (err) {
+      showAddError("Пример «Рабочее время» не добавлен: " + errText(err) + " Текущие кольца не изменены.");
+      return;
+    }
+    var ring = addSchedule(obj, "Пример «Рабочее время» не добавлен");
+    if (ring) showToast("Добавлен пример «Рабочее время».");
+  }
+
+  function makeExampleState(count) {
+    var demo = Engine.validate(clone(Engine.demo()));
+    exampleSeq += 1;
+    var stamp = Date.now().toString(36) + "-" + exampleSeq.toString(36);
+    var state = {
+      v: 1,
+      sources: {},
+      rings: [],
+      countdown: null,
+      showMinuteArc: draft.showMinuteArc !== false
+    };
+    if (count > 0) {
+      var sourceId = "s-example-" + stamp;
+      state.sources[sourceId] = demo;
+      for (var i = 0; i < count; i += 1) {
+        state.rings.push({
+          id: "r-example-" + stamp + "-" + i,
+          sourceId: sourceId,
+          visible: true,
+          thickness: 4,
+          color: EXAMPLE_COLORS[i % EXAMPLE_COLORS.length].toLowerCase()
+        });
+      }
+      state.countdown = state.rings[0].id;
+    }
+    return state;
+  }
+
+  function applyExample(count) {
+    var anchor = centerPoint();
+    draft = makeExampleState(count);
+    clearAddError();
+    renderStructure();
+    settleScroll(anchor);
+    var layout = computeLayout(draft.rings);
+    showToast("Быстрый пример: " + ringsWord(count) + " · диаметр " + fmt(layout.side) + " px.");
+  }
+
+  function readFileText(file) {
+    if (file && typeof file.text === "function") return file.text();
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function () { resolve(String(reader.result || "")); };
+      reader.onerror = function () { reject(reader.error || new Error("не удалось прочитать файл")); };
+      reader.readAsText(file);
+    });
+  }
+
+  function onFileChange(event) {
+    var input = event.target;
+    var file = input.files && input.files[0];
+    input.value = "";
+    if (!file) return;
+    clearAddError();
+    var name = file.name || "JSON";
+    readFileText(file).then(function (text) {
+      if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+      text = text.trim();
+      if (!text) throw new Error("файл пуст");
+      var obj;
+      try { obj = JSON.parse(text); }
+      catch (err) { throw new Error("JSON не разобран: " + errText(err)); }
+      var ring = addSchedule(obj, "Файл «" + name + "» не добавлен");
+      if (ring) {
+        showToast("Файл «" + name + "» добавлен: " + draft.sources[ring.sourceId].name);
+      }
+    }).catch(function (err) {
+      showAddError("Файл «" + name + "» не добавлен: " + errText(err) + " Текущие кольца не изменены.");
+    });
+  }
+
+  function onApply() {
+    if (!isDirty()) return;
+    var serialized = JSON.stringify(draft);
+    try { window.localStorage.setItem(STORAGE_KEY, serialized); }
+    catch (err) {
+      showToast("Не удалось сохранить локально: " + errText(err) + ". Черновик не потерян.", true);
+      return;
+    }
+    committed = clone(draft);
+    persisted = true;
+    storageOk = true;
+    clearAddError();
+    refreshStatus();
+    updateStorageNote();
+    focusDialogTitle();
+    showToast("Применено. Копия и настройки сохранены в этом браузере.");
+  }
+
+  function onCancel() {
+    if (!isDirty()) return;
+    var anchor = centerPoint();
+    draft = clone(committed);
+    clearAddError();
+    renderStructure();
+    settleScroll(anchor);
+    focusDialogTitle();
+    showToast("Изменения отменены — показано применённое состояние.");
+  }
+
+  // ---------- events ----------
+
+  function onRingInput(event) {
+    var t = event.target;
+    var act = t && t.getAttribute ? t.getAttribute("data-act") : null;
+    if (!act) return;
+    var li = t.closest ? t.closest(".ring-card") : null;
+    if (!li) return;
+    var ring = ringById(li.getAttribute("data-ring-id"));
+    if (!ring) return;
+    var anchor = centerPoint();
+    if (act === "visible") {
+      ring.visible = !!t.checked;
+      if (!ring.visible && draft.countdown === ring.id) draft.countdown = null;
+      li.classList.toggle("is-hidden-ring", !ring.visible);
+      li.setAttribute("data-visible", ring.visible ? "true" : "false");
+    } else if (act === "thickness") {
+      var n = Number(t.value);
+      if (!(n >= 1 && n <= 8) || Math.floor(n) !== n) return;
+      ring.thickness = n;
+      var out = li.querySelector('[data-role="thickness-out"]');
+      if (out) out.textContent = String(n);
+    } else if (act === "color") {
+      ring.color = t.value;
+      li.style.setProperty("--ring-color", ring.color);
+    } else {
+      return;
+    }
+    if (act === "visible") renderCountdownSelect();
+    refreshStatus();
+    renderPreview(Date.now());
+    settleScroll(anchor);
+  }
+
+  function onRingClick(event) {
+    var btn = event.target && event.target.closest ? event.target.closest("button[data-act]") : null;
+    if (!btn || btn.disabled) return;
+    var li = btn.closest(".ring-card");
+    if (!li) return;
+    var id = li.getAttribute("data-ring-id");
+    var act = btn.getAttribute("data-act");
+    if (act === "up") moveRing(id, -1);
+    else if (act === "down") moveRing(id, 1);
+    else if (act === "delete") deleteRing(id);
+  }
+
+  function openMenu(x, y) {
+    var menu = els.contextMenu;
+    menu.hidden = false;
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    var rect = menu.getBoundingClientRect();
+    var left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    var top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+    menuReturnFocus = document.activeElement;
+    try { els.menuSchedules.focus({ preventScroll: true }); } catch (err) { els.menuSchedules.focus(); }
+  }
+
+  function closeMenu(restoreFocus) {
+    if (els.contextMenu.hidden) return;
+    els.contextMenu.hidden = true;
+    if (restoreFocus && menuReturnFocus && typeof menuReturnFocus.focus === "function") {
+      try { menuReturnFocus.focus({ preventScroll: true }); } catch (err) { menuReturnFocus.focus(); }
+    }
+    menuReturnFocus = null;
+  }
+
+  function openSchedules() {
+    focusDialogTitle();
+    if (els.sheet.scrollIntoView) {
+      els.sheet.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
+    }
+    els.sheet.classList.remove("is-called");
+    void els.sheet.offsetWidth;
+    els.sheet.classList.add("is-called");
+    window.setTimeout(function () { els.sheet.classList.remove("is-called"); }, 1400);
+  }
+
+  function bindEvents() {
+    els.ringList.addEventListener("input", onRingInput);
+    els.ringList.addEventListener("click", onRingClick);
+
+    els.countdownSelect.addEventListener("change", function () {
+      var chosen = els.countdownSelect.value || null;
+      if (chosen) {
+        var chosenRing = ringById(chosen);
+        if (!chosenRing || !chosenRing.visible) chosen = null;
+      }
+      draft.countdown = chosen;
+      refreshStatus();
+      renderPreview(Date.now());
+    });
+
+    els.minuteArcSwitch.addEventListener("change", function () {
+      setMinuteArc(!!els.minuteArcSwitch.checked);
+    });
+    if (els.examples) {
+      els.examples.addEventListener("click", function (event) {
+        var btn = event.target && event.target.closest ? event.target.closest("button[data-example]") : null;
+        if (!btn) return;
+        var count = Number(btn.getAttribute("data-example"));
+        if (!(count >= 0 && count <= 12) || Math.floor(count) !== count) return;
+        applyExample(count);
+      });
+    }
+
+    els.btnWork.addEventListener("click", onAddWorkTime);
+    els.btnImport.addEventListener("click", function () {
+      els.fileInput.click();
+    });
+    els.fileInput.addEventListener("change", onFileChange);
+    els.addErrorClose.addEventListener("click", clearAddError);
+    els.btnApply.addEventListener("click", onApply);
+    els.btnCancel.addEventListener("click", onCancel);
+
+    els.dialHint.addEventListener("click", openSchedules);
+    els.dialWrap.addEventListener("contextmenu", function (event) {
+      event.preventDefault();
+      var x = event.clientX;
+      var y = event.clientY;
+      if (!x && !y) {
+        var r = els.dialWrap.getBoundingClientRect();
+        x = r.left + r.width * 0.58;
+        y = r.top + r.height * 0.42;
+      }
+      openMenu(x, y);
+    });
+    els.menuMinuteArc.addEventListener("click", function () {
+      var on = !(draft.showMinuteArc !== false);
+      closeMenu(true);
+      setMinuteArc(on);
+      showToast(on ? "Красная дуга недели показана — сохранено." : "Красная дуга недели скрыта — сохранено. Кольца остались на месте.");
+    });
+    els.menuSchedules.addEventListener("click", function () {
+      closeMenu(false);
+      openSchedules();
+    });
+
+    document.addEventListener("pointerdown", function (event) {
+      if (!els.contextMenu.hidden && !els.contextMenu.contains(event.target)) closeMenu(false);
+    }, true);
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !els.contextMenu.hidden) {
+        event.preventDefault();
+        closeMenu(true);
+      }
+    });
+    window.addEventListener("resize", function () {
+      if (!els.contextMenu.hidden) closeMenu(false);
+      window.requestAnimationFrame(function () { centerViewport(); });
+    });
+    window.addEventListener("scroll", function () { if (!els.contextMenu.hidden) closeMenu(false); }, true);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) renderPreview(Date.now());
+    });
+  }
+
+  // ---------- start ----------
+
+  function boot() {
+    var loaded = null;
+    var startup = "";
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        try {
+          loaded = normalizeState(JSON.parse(raw));
+          if (!loaded) throw new Error("формат не совпадает");
+        } catch (err) {
+          loaded = null;
+          startup = "Сохранённую копию не удалось прочитать: " + errText(err) + ". Показано демо; сохранённые данные не изменялись.";
+        }
+      }
+    } catch (err) {
+      storageOk = false;
+    }
+
+    try {
+      committed = loaded || defaultState();
+    } catch (err) {
+      fatalEl.hidden = false;
+      fatalEl.textContent = "Не удалось запустить макет: " + errText(err);
+      return;
+    }
+    persisted = !!loaded;
+    draft = clone(committed);
+
+    bindEvents();
+    renderStructure();
+    updateStorageNote();
+    centerViewport();
+    window.requestAnimationFrame(centerViewport);
+    if (startup) showToast(startup, true);
+    window.setInterval(function () {
+      if (!document.hidden) renderPreview(Date.now());
+    }, 1000);
+  }
+
+  boot();
+})();
+  </script>
+</body>
+</html>

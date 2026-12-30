@@ -1,0 +1,20 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>W-Clock · Бумага</title>
+<style>body{margin:0;background:#263337;color:#fcf2df;font:16px system-ui;text-align:center}svg{display:block;margin:auto;width:min(96vw,72vh);font-family:Georgia,serif}input{width:min(85vw,480px);accent-color:#ed714b}button{background:#fff7e9;color:#253134;border:0;padding:8px 16px;border-radius:20px;margin:4px}p{letter-spacing:.12em;font-size:13px}.schedule{margin:0 0 8px;color:#b9e3d1}.schedule span{color:#4fbd9a}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}</style>
+<p>W-CLOCK　 /　 БУМАГА　 ·　 ДЕМО</p><svg viewBox="-320 -320 640 640" role="img" aria-label="Недельные часы" aria-describedby="reading"></svg>
+<p class="schedule"><span aria-hidden="true">●</span> Условное расписание: Пт 20:00 — Пн 08:00</p>
+<input id="week" aria-label="Минута недели" type="range" min="0" max="10079" value="6720"><br><button onclick="draw(0)">Пн 00:00</button><button onclick="draw(6480)">Пт 12:00</button><button onclick="draw(6720)">Пт 16:00</button><button onclick="draw(10079)">Вс 23:59</button>
+<output id="reading" class="sr-only" for="week" role="status" aria-live="polite" aria-atomic="true"></output>
+<script>
+const dial=document.querySelector("svg"),slider=document.querySelector("input"),reading=document.querySelector("#reading"),days="ПН ВТ СР ЧТ ПТ СБ ВС".split(" "),fullDays="понедельник вторник среда четверг пятница суббота воскресенье".split(" "),ink="#23313a",red="#cc4127";
+const point=(h,r)=>[Math.sin(h*Math.PI/84)*r,-Math.cos(h*Math.PI/84)*r];
+function draw(m){slider.value=m;let h=m/60,j=Math.floor(h/24),s=`<circle r="313" fill="#fff9ee"/>`;
+function arc(a,b,r,w,c){if(b>a)s+=`<path fill="none" stroke="${c}" stroke-width="${w}" d="M${point(a,r)} A${r} ${r} 0 ${+(b-a>84)} 1 ${point(b,r)}"/>`}
+function label(x,y,t,size,c=ink){s+=`<text x="${x}" y="${y}" fill="${c}" text-anchor="middle" font-size="${size}">${t}</text>`}
+arc(120,168,210,92,"#efe7d8");arc(j*24,j*24+24,210,92,"#fee2cf");arc(0,h,260,5,red);
+for(let i=0;i<7;i++){arc(i*24,i*24+23.92,291,15,"#ded8ca");label(...point(i*24+12,199).map((n,k)=>n+k*9),days[i],26,i===j?red:ink)}
+arc(116,168,291,15,"#00886f");arc(0,8,291,15,"#00886f");
+for(let i=0;i<168;i++)s+=`<path stroke="#83796a" stroke-width="${i%6?1:2}" d="M${point(i,i%24?i%6?241:232:163)} L${point(i,i%24?249:300)}"/>`;
+const inner=point(h,160),outer=point(h,230),tip=point(h,306);s+=`<path stroke="${red}" stroke-width="4" fill="none" d="M0 0 L${inner} M${outer} L${tip}"/><circle r="10" fill="${red}"/><circle cx="${tip[0]}" cy="${tip[1]}" r="13" fill="#ffb36b" opacity=".28"/><circle cx="${tip[0]}" cy="${tip[1]}" r="7" fill="${red}" stroke="#fff9ee" stroke-width="3"/>`;
+s+=`<circle r="134" fill="#fff9ee"/>`;label(0,-53,days[j],28);const hh=Math.floor(h)%24,mm=m%60,pct=(Math.round((m%1440)*25/36)/10).toFixed(1).replace(".",","),active=h<8||h>=116,delta=(h<8?480:h>=116?10560:6960)-m,left=`${active?"До конца":"До скидки"} ${Math.floor(delta/60)} ч ${delta%60} мин`;label(0,5,[hh,mm].map(n=>String(n).padStart(2,"0")).join(":"),52);
+label(0,48,`Прошло ${pct}% суток`,18);label(0,81,left,17,"#007862");const text=`${fullDays[j]}, ${String(hh).padStart(2,"0")}:${String(mm).padStart(2,"0")}. Прошло ${pct}% суток. ${left}. Условное расписание: Пт 20:00 — Пн 08:00.`;reading.textContent=text;slider.setAttribute("aria-valuetext",text);dial.innerHTML=s}
+slider.oninput=()=>draw(+slider.value);draw(6720)</script></html>

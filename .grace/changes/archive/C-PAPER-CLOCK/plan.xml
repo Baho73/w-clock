@@ -1,0 +1,207 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-PAPER-CLOCK>
+    <IntentSummary>
+      Первый результат W-Clock по C-PAPER-CLOCK: один Rust-пакет w-clock (lib-корень src/lib.rs и bin src/main.rs) с тремя модулями: M-WEEK (src/week.rs, расчёт без ОС), M-PAPER (src/paper.rs, отрисовка снимка «Бумага»), M-WINDOW (src/main.rs, Windows, локальное время, --demo).
+      Порядок: T-001 — каркас и публичные интерфейсы, Cargo.toml, зафиксированный Cargo.lock и ранняя реальная линковка cargo build на x86_64-pc-windows-gnu без внешнего C-компилятора; T-002–T-004 — независимые работы по файлам с тестами; T-005 — сборка, полный прогон и визуальная приёмка по spec.
+      Durable-часть: M-WEEK, M-PAPER, M-WINDOW и V-M-WEEK, V-M-PAPER, V-M-WINDOW в GD-MAIN/VD-MAIN, связи M-PAPER → M-WEEK, M-WINDOW → M-WEEK и M-PAPER. Снимки тестов — только в target/acceptance/c-paper-clock.
+    </IntentSummary>
+    <BaselineAssertions>
+      <MustExist>
+        <Value>.grace/changes/active/C-PAPER-CLOCK/spec.xml</Value>
+        <Value>.grace/context/requirements.xml</Value>
+        <Value>.grace/context/ux-guidelines.xml</Value>
+        <Value>.grace/graph/index.xml</Value>
+        <Value>.grace/verification/index.xml</Value>
+        <Value>GD-MAIN</Value>
+        <Value>VD-MAIN</Value>
+        <Value>paper.png</Value>
+        <Value>prototype.html</Value>
+      </MustExist>
+      <MustNotExist>
+        <Value>Cargo.toml</Value>
+        <Value>Cargo.lock</Value>
+        <Value>src</Value>
+        <Value>tests</Value>
+        <Value>M-WEEK</Value>
+        <Value>M-PAPER</Value>
+        <Value>M-WINDOW</Value>
+        <Value>V-M-WEEK</Value>
+        <Value>V-M-PAPER</Value>
+        <Value>V-M-WINDOW</Value>
+        <Value>target/acceptance/c-paper-clock</Value>
+      </MustNotExist>
+    </BaselineAssertions>
+    <TargetAssertions>
+      <MustExist>
+        <Value>Cargo.toml</Value>
+        <Value>Cargo.lock</Value>
+        <Value>src/lib.rs</Value>
+        <Value>src/week.rs</Value>
+        <Value>src/paper.rs</Value>
+        <Value>src/main.rs</Value>
+        <Value>tests/week.rs</Value>
+        <Value>tests/paper.rs</Value>
+        <Value>M-WEEK</Value>
+        <Value>M-PAPER</Value>
+        <Value>M-WINDOW</Value>
+        <Value>target/acceptance/c-paper-clock/normal-fri-16-00.png</Value>
+        <Value>target/acceptance/c-paper-clock/demo-fri-16-00.png</Value>
+        <Value>target/acceptance/c-paper-clock/demo-noon.png</Value>
+        <Value>target/acceptance/c-paper-clock/min-400-normal.png</Value>
+      </MustExist>
+      <MustVerify>
+        <Module>M-WEEK</Module>
+      </MustVerify>
+      <MustVerify>
+        <Module>M-PAPER</Module>
+      </MustVerify>
+      <MustVerify>
+        <Module>M-WINDOW</Module>
+      </MustVerify>
+      <MustOwn>
+        <Owner>GD-MAIN</Owner>
+        <Anchor>M-WEEK</Anchor>
+      </MustOwn>
+      <MustOwn>
+        <Owner>GD-MAIN</Owner>
+        <Anchor>M-PAPER</Anchor>
+      </MustOwn>
+      <MustOwn>
+        <Owner>GD-MAIN</Owner>
+        <Anchor>M-WINDOW</Anchor>
+      </MustOwn>
+      <MustOwn>
+        <Owner>VD-MAIN</Owner>
+        <Anchor>V-M-WEEK</Anchor>
+      </MustOwn>
+      <MustOwn>
+        <Owner>VD-MAIN</Owner>
+        <Anchor>V-M-PAPER</Anchor>
+      </MustOwn>
+      <MustOwn>
+        <Owner>VD-MAIN</Owner>
+        <Anchor>V-M-WINDOW</Anchor>
+      </MustOwn>
+      <MustLink>
+        <From>M-PAPER</From>
+        <To>M-WEEK</To>
+      </MustLink>
+      <MustLink>
+        <From>M-WINDOW</From>
+        <To>M-WEEK</To>
+      </MustLink>
+      <MustLink>
+        <From>M-WINDOW</From>
+        <To>M-PAPER</To>
+      </MustLink>
+      <MustPassCommand>
+        <Command>cargo test --locked</Command>
+        <Command>cargo build --locked --release</Command>
+      </MustPassCommand>
+    </TargetAssertions>
+    <DurableScope>
+      <GraphAnchors>
+        <M-WEEK />
+        <M-PAPER />
+        <M-WINDOW />
+      </GraphAnchors>
+      <VerificationAnchors>
+        <V-M-WEEK />
+        <V-M-PAPER />
+        <V-M-WINDOW />
+      </VerificationAnchors>
+      <GraphDocuments>
+        <GD-MAIN />
+      </GraphDocuments>
+      <VerificationDocuments>
+        <VD-MAIN />
+      </VerificationDocuments>
+    </DurableScope>
+    <ObservedWriteScope>
+      <File>Cargo.toml</File>
+      <File>Cargo.lock</File>
+      <File>src/lib.rs</File>
+      <File>src/week.rs</File>
+      <File>src/paper.rs</File>
+      <File>src/main.rs</File>
+      <File>tests/week.rs</File>
+      <File>tests/paper.rs</File>
+      <Glob>target/acceptance/c-paper-clock/**</Glob>
+    </ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Каркас пакета w-clock, Cargo.lock, интерфейсы трёх модулей и ранняя линковка</Title>
+        <DependsOn></DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>Один Cargo-пакет w-clock: [lib] src/lib.rs (только pub mod week; pub mod paper;), [[bin]] w-clock = src/main.rs; модули M-WEEK src/week.rs, M-PAPER src/paper.rs, M-WINDOW src/main.rs. Cargo.toml и Cargo.lock созданы (первый cargo build порождает lock, дальше все команды с --locked); .gitignore не игнорирует Cargo.lock; после T-001 задачи не меняют Cargo.toml и Cargo.lock.</Criterion>
+          <Criterion>Зависимости только pure-Rust и совместимы с установленным Rust x86_64-pc-windows-gnu minimal: без cc/cmake и без внешнего C-компилятора, без браузера/webview и сетевых клиентов. Ориентир — windows-sys для Win32, tiny-skia для геометрии, fontdue для глифов. Уже на каркасе cargo build --locked реально линкует исполняемый файл; cargo check вместо build не считается. clippy и rustfmt не требуются.</Criterion>
+          <Criterion>В каждом модуле есть файловая разметка: START_MODULE_CONTRACT (PURPOSE, SCOPE, DEPENDS, LINKS), START_MODULE_MAP, START_CONTRACT для публичных функций. Зависимости: M-WEEK ни от кого; M-PAPER использует M-WEEK; M-WINDOW использует M-WEEK и M-PAPER.</Criterion>
+          <Criterion>Интерфейсы зафиксированы. week: чистые типы и функции от локальных полей (день недели 0=ПН..6=ВС либо дата, часы, минуты) и флага demo; публичный WeekSnapshot с day_index, minute_of_week (0..10079), minute_of_day, angle_deg, процентом суток и demo-полями (enabled, active, boundary, remaining_minutes); он конструируется в тестах напрямую. paper: чистые render(snapshot, diameter_logical_px) в RGBA с premultiplied alpha и отчёт раскладки (прямоугольники текста и сегменты указателя для проверок пересечений); без ОС, окна и времени. main: TimeSource с системной реализацией (локальные дата/время Windows) и подменяемой тестовой, разбор --demo, хранение текущего снимка и перерисовка из M-PAPER. Всё, что зависит от ОС и времени, — только в main.</Criterion>
+          <Criterion>Каркас компилируется со stub-реализациями; T-002, T-003 и T-004 могут идти независимо: тесты week и paper не требуют ОС, тесты paper используют литеральный WeekSnapshot, тесты M-WINDOW — подменяемый TimeSource. Поведение и тесты принадлежат T-002..T-004.</Criterion>
+        </AcceptanceCriteria>
+        <Verification>
+          <Command>cargo build --locked</Command>
+          <Command>cargo test --locked --no-run</Command>
+        </Verification>
+      </T-001>
+      <T-002>
+        <Title>M-WEEK: недельная арифметика и демо-интервал без ОС с тестами</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>src/week.rs не читает часы и не зависит от ОС, I/O, таймзоны и DST: только переданные локальные поля. Семь равных секторов по 24 ч и 168 часовых позиций; minute_of_week = day_index*1440 + hour*60 + minute (ПН=0), angle_deg = minute_of_week/10080*360. Проверены 0° для ПН 00:00 (0), 240° для Пт 16:00 (6720) и около 359,96° для Вс 23:59 (10079); процент суток = minute_of_day/1440*100.</Criterion>
+          <Criterion>Демо-интервал локальный [Пт 20:00, Пн 08:00), полуоткрытый и через границу недели: Пт 19:59 — вне, Пт 20:00 — внутри, Пн 07:59 — внутри, Пн 08:00 — вне; active = minute_of_week не меньше 6960 или меньше 480. Без флага demo демо-состояние не активно. Остаток до границы: Пт 16:00 = 240 мин (4 ч), Пт 20:00 = 3600 мин, Пн 07:59 = 1 мин, Пн 08:00 = 6480 мин до следующего начала.</Criterion>
+          <Criterion>Свойства недели проверяемы: все 168 часовых позиций дают уникальные углы с шагом 360/168°, переход Вс 23:59 → Пн 00:00 и непрерывность демо через воскресенье и полночь понедельника; невалидные поля отклоняются Result/Option без паники. Локальные поля при переходе на летнее время не меняют деление на 7×24.</Criterion>
+          <Criterion>tests/week.rs покрывает формулы, 168 позиций, все четыре границы, остаток 4 ч для Пт 16:00, demo off и отсутствие ОС-зависимостей.</Criterion>
+        </AcceptanceCriteria>
+        <Verification>
+          <Command>cargo test --locked --test week</Command>
+        </Verification>
+      </T-002>
+      <T-003>
+        <Title>M-PAPER: отрисовка снимка «Бумага», геометрия без наложений и снимки в target</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>src/paper.rs — чистая отрисовка: получает WeekSnapshot и диаметр в logical px, возвращает RGBA-пиксели (premultiplied alpha) и раскладку с прямоугольниками текста и сегментами указателя. Не читает ОС, время и окно; тесты передают литеральный WeekSnapshot и не зависят от T-002.</Criterion>
+          <Criterion>Композиция и данные по prototype.html, палитра и типографика по paper.png: молочный круг, 7 равных секторов по 24 ч с подписями ПН, ВТ, СР, ЧТ, ПТ, СБ, ВС; ПН 00:00 сверху, порядок по часовой; ровно 168 часовых делений (по одному на час) с акцентами суток; красный указатель; в центре день (например «ПТ»), ЧЧ:ММ и «Прошло X,X% суток». Выходные и текущий день выделены; при текущем выходном оба признака различимы, и не только цветом.</Criterion>
+          <Criterion>У красного указателя есть разрыв в зоне подписей, включая центральную подпись дня: в полдень (12:00) он не пересекает текст. Текст, деления и указатель не накладываются и не обрезаются; layout-тесты проверяют это на штатном диаметре и на минимальных 400 logical px. 400 px — минимальный диаметр, текст времени и дней читаем.</Criterion>
+          <Criterion>С demo на снимке появляются внешнее кольцо дуг демо-интервала, текстовое состояние и отсчёт до ближайшей границы (для Пт 16:00 — до начала, 4 ч). Без demo нет ни дуг, ни пустого кольца, ни отсчёта, ни подсветки. Слайдера, кнопок перемотки и прочих элементов управления нет.</Criterion>
+          <Criterion>Тесты tests/paper.rs пишут PNG-снимки в target/acceptance/c-paper-clock/: normal-fri-16-00.png (demo выключен), demo-fri-16-00.png, demo-noon.png (Пт 12:00, demo включён), min-400-normal.png (диаметр 400 logical px). В исходниках снимков нет; файлы только в target.</Criterion>
+          <Criterion>Тесты проверяют число часовых делений 168, отсутствие demo-элементов без флага, разрыв указателя в полдень, отсутствие пересечений/обрезки по layout на 400 px и непустоту RGBA-снимков.</Criterion>
+        </AcceptanceCriteria>
+        <Verification>
+          <Command>cargo test --locked --test paper</Command>
+        </Verification>
+      </T-003>
+      <T-004>
+        <Title>M-WINDOW: нативное окно Windows, локальное время, --demo, масштаб и выход</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>src/main.rs — единственное место ОС и времени: TimeSource.system читает локальные дату и время Windows при каждом обращении (не кэш старта), TimeSource.test подставляет заданные моменты. --demo — единственный флаг включения demo; без него демо-режим выключен; с --demo без подмены время живое. В окне нет слайдера, кнопок перемотки и ручного управления временем.</Criterion>
+          <Criterion>Нативное безрамочное окно Windows (без браузера/webview, без сети), прозрачные углы вне круга; DPI-aware; старт с диаметром не меньше 400 logical px; отрисовка берётся из M-PAPER. Видимая область служит для перетаскивания; колесо мыши над часами меняет масштаб, диаметр не опускается ниже 400 logical px и композиция остаётся читаемой; правый клик открывает меню с «Выход»; выбор пункта и закрытие окна штатно завершают цикл сообщений и процесс без фонового остатка.</Criterion>
+          <Criterion>AC-06: после каждого срабатывания таймера или события время читается заново из TimeSource, снимок пересчитывается целиком, задержка до следующей локальной минуты вычисляется от свежего момента (без прибавления минут). Позднее срабатывание после сна не оставляет старое показание. Системные уведомления: WM_TIMECHANGE (смена системного времени), WM_POWERBROADCAST с PBT_APMRESUMEAUTOMATIC и PBT_APMRESUMESUSPEND (пробуждение) — немедленный refresh и перепланирование; смена часового пояса также перечитывается (WM_SETTINGCHANGE и периодическая перепроверка не реже одного раза в секунду).</Criterion>
+          <Criterion>Тесты в src/main.rs (cargo test --locked --bin w-clock) используют подменяемый TimeSource и не проверяют арифметику M-WEEK: разбор аргументов (без --demo demo выключен), перечитывание источника после минутной границы, позднего таймера, resume и time-change, пересчёт задержки, зажим диаметра на 400 logical px. Без ОС-глобалов и без живого экрана.</Criterion>
+        </AcceptanceCriteria>
+        <Verification>
+          <Command>cargo test --locked --bin w-clock</Command>
+        </Verification>
+      </T-004>
+      <T-005>
+        <Title>Сборка, полный прогон и визуальная приёмка по spec; граф и верификация</Title>
+        <DependsOn>T-002, T-003, T-004</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>cargo build --locked --release линкует exe, cargo test --locked проходит на Rust x86_64-pc-windows-gnu minimal; fmt/clippy не запускаются и не требуются; зависимости не требуют внешнего C-компилятора.</Criterion>
+          <Criterion>Ручная приёмка AC-01 и AC-02 на Windows: отдельное нативное безрамочное окно без браузера и сети, прозрачные углы вне круга; видны семь равных секторов по 24 ч, подписи ПН..ВС, ровно 168 часовых позиций, ПН 00:00 сверху по часовой; выходные и текущий день выделены (при выходном оба признака), указатель красный, с --demo видны дуги, состояние и отсчёт; слайдера и кнопок перемотки нет.</Criterion>
+          <Criterion>Ручная приёмка AC-03, AC-04, AC-05 и AC-10: с --demo и подстановкой Пт 16:00 в центре «ПТ» и «16:00», указатель 240°, до начала 4 ч; границы Пт 19:59 — вне, Пт 20:00 — внутри, Пн 07:59 — внутри, Пн 08:00 — вне; без --demo нет подсветки, отсчёта и внешнего кольца даже пустого; с --demo без подмены часы идут; подмена — только тестовый TimeSource; состояние demo и текущий день различимы не только цветом.</Criterion>
+          <Criterion>Ручная приёмка AC-06: переход на следующую минуту обновляет показание и указатель; после пробуждения, смены системного времени или часового пояса показание и указатель сразу соответствуют новому локальному времени, в том числе если таймер сработал поздно (WM_POWERBROADCAST resume, WM_TIMECHANGE, свежее чтение TimeSource).</Criterion>
+          <Criterion>Ручная приёмка AC-07, AC-08 и AC-09: в полдень разрыв стрелки не перекрывает день; текст, деления и указатель не накладываются и не обрезаны при штатном масштабе и на 400 logical px; перетаскивание за видимую область двигает окно; колесо меняет диаметр и не опускает его ниже 400 logical px; правый клик открывает меню «Выход»; выбор «Выход» и закрытие окна завершают процесс без фонового остатка.</Criterion>
+          <Criterion>Снимки приёмки лежат в target/acceptance/c-paper-clock/window/: обычный режим без --demo, --demo с Пт 16:00, полдень, минимальный диаметр 400 logical px. Машинные снимки tests/paper.rs лежат в target/acceptance/c-paper-clock/. Сверка с paper.png (палитра, типографика) и prototype.html (композиция). Снимки в исходники не добавляются.</Criterion>
+          <Criterion>Durable-синхронизация (применяет ведущий после наблюдаемых работ): .grace/graph/main.xml в GD-MAIN содержит M-WEEK, M-PAPER, M-WINDOW с Summary, Path и связями M-PAPER → M-WEEK, M-WINDOW → M-WEEK и M-PAPER; .grace/graph/index.xml в Owns GD-MAIN перечисляет их. .grace/verification/main.xml в VD-MAIN содержит V-M-WEEK, V-M-PAPER, V-M-WINDOW с Priority, Command, Scenario, TestFiles; .grace/verification/index.xml в Owns VD-MAIN перечисляет их. TargetAssertions MustExist, MustOwn, MustLink и MustVerify выполняются.</Criterion>
+        </AcceptanceCriteria>
+        <Verification>
+          <Command>cargo test --locked</Command>
+          <Command>cargo build --locked --release</Command>
+        </Verification>
+      </T-005>
+    </ImplementationPlan>
+  </C-PAPER-CLOCK>
+</GraceChangePlan>

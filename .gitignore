@@ -1,0 +1,10 @@
+-=todo=-.md
+-=letter=-.txt
+/target/
+/calendar/target/
+/docs/afk-sessions/
+/REVIEW-LOG.md
+.env
+.env.*
+calendar-vault.bin*
+schedules.json

@@ -1,0 +1,17 @@
+<GraceGraphIndex graceVersion="4.0">
+  <GraphDocuments>
+    <GD-MAIN>
+      <Path>graph/main.xml</Path>
+      <Owns>
+        <M-WEEK />
+        <M-PAPER />
+        <M-WINDOW />
+        <M-SCHEDULE />
+      </Owns>
+    </GD-MAIN>
+    <GD-CALENDAR>
+      <Path>graph/calendar.xml</Path>
+      <Owns><M-CALENDAR /><M-CALENDAR-SYNC /></Owns>
+    </GD-CALENDAR>
+  </GraphDocuments>
+</GraceGraphIndex>

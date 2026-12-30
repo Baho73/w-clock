@@ -1,0 +1,36 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-YANDEX-CALENDAR>
+    <IntentSummary>Довести предварительный код до проверенной библиотеки без изменения часов. Только последовательно, один Flash на задачу, ведущий проверяет каждый результат. До старта нужен чистый current: разделить во времени исходную проверку и приёмку C-INNER-RINGS, сохранив снимок и не редактируя утверждённый план. Прежние тесты не заменяют приёмку.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>schedule/yandex-brief.md</Value><Value>Cargo.toml</Value><Value>calendar/Cargo.toml</Value><Value>calendar/Cargo.lock</Value><Value>calendar/src/discovery.rs</Value><Value>calendar/src/query.rs</Value><Value>calendar/src/ical.rs</Value><Value>calendar/tests/public_api.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions>
+      <MustExist><Value>calendar/Cargo.toml</Value><Value>calendar/Cargo.lock</Value><Value>calendar/src/lib.rs</Value><Value>calendar/tests/public_api.rs</Value><Value>M-CALENDAR</Value><Value>V-M-CALENDAR</Value></MustExist>
+      <MustVerify><Module>M-CALENDAR</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --locked --release --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-CALENDAR /></GraphAnchors><VerificationAnchors><V-M-CALENDAR /></VerificationAnchors><GraphDocuments><GD-CALENDAR /></GraphDocuments><VerificationDocuments><VD-CALENDAR /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><File>calendar/Cargo.toml</File><File>calendar/Cargo.lock</File><Glob>calendar/src/**</Glob><Glob>calendar/tests/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Проверить транспорт и исправить обнаружение календарей</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>Полный адрес, в том числе доменный. Только чтение по HTTPS с проверкой сертификата, узла и каждого href, без редиректов. Проверить таймауты, DTD, объём и глубину 64/65 для обеих форм XML. Ошибки principal, home-set и смешанные статусы не дают ложный пустой успех. Проверить отсутствие секретов в диагностике.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --manifest-path calendar/Cargo.toml --lib</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Проверить REPORT и исправить обработку встреч</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Использовать проверенные статусы DAV. Проверить expand, усечение и обязательные свойства, неизвестный TZID, UID и RECURRENCE-ID по всему ответу, переносы, отмены, отказы владельца, нулевые интервалы, признаки и «Занято». Пересечение [начало, конец), DATE, floating, UTC и переходы времени, включая различие P1D и PT24H.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --manifest-path calendar/Cargo.toml --lib</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Управлять снимками в памяти</Title><DependsOn>T-001, T-002</DependsOn>
+        <AcceptanceCriteria><Criterion>Два профиля, повторный вход без дубля, полный список, выбор отдельно от видимости. Ключ по провайдеру, principal, href, понедельнику, зоне и границам UTC. Заменять только полным успехом, пустым очищать. Проверить временный сбой, 401 аккаунта, 403 коллекции, Retry-After при 429/503 и запоздалые ответы после смены недели, входа, выбора и отключения.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></Verification>
+      </T-003>
+      <T-004>
+        <Title>Проверить библиотеку на Windows</Title><DependsOn>T-003</DependsOn>
+        <AcceptanceCriteria><Criterion>Flash проверяет публичный путь на фикстурах без сети и записи данных. Ведущий проверяет изменения, обновляет отдельные документы графа и верификации с индексами, повторяет тесты и release. Не считать реальный вход и поддержку expand подтверждёнными.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo build --locked --release --manifest-path calendar/Cargo.toml</Command></Verification>
+      </T-004>
+    </ImplementationPlan>
+  </C-YANDEX-CALENDAR>
+</GraceChangePlan>

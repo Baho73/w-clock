@@ -1,0 +1,80 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-INNER-RINGS>
+    <IntentSummary>Внутренние расписания по принятому макету, независимый переключатель дуги. Flash реализует и тестирует, ведущий проверяет и интегрирует.</IntentSummary>
+    <BaselineAssertions>
+      <MustExist>
+      <Value>Cargo.toml</Value>
+      <Value>Cargo.lock</Value>
+      <Value>src/lib.rs</Value>
+      <Value>src/paper.rs</Value>
+      <Value>src/main.rs</Value>
+      <Value>tests/paper.rs</Value>
+      <Value>M-WEEK</Value>
+      <Value>M-PAPER</Value>
+      <Value>M-WINDOW</Value>
+      <Value>schedule/schema.json</Value>
+      <Value>schedule/deepseek.schedule.json</Value>
+      <Value>schedule/test.cjs</Value>
+      <Value>schedule/inner-rings.html</Value>
+      <Value>src/schedule.rs</Value>
+      <Value>src/storage.rs</Value>
+      <Value>src/rings_dialog.rs</Value>
+      <Value>tests/schedule.rs</Value>
+      <Value>tests/storage.rs</Value>
+      <Value>tests/rings.rs</Value>
+      <Value>M-SCHEDULE</Value>
+      <Value>V-M-SCHEDULE</Value>
+      </MustExist>
+      <MustNotExist><Value>target/acceptance/c-inner-rings/640-12.png</Value></MustNotExist>
+    </BaselineAssertions>
+    <TargetAssertions>
+      <MustExist>
+      <Value>src/schedule.rs</Value>
+      <Value>src/storage.rs</Value>
+      <Value>src/rings_dialog.rs</Value>
+      <Value>tests/schedule.rs</Value>
+      <Value>tests/storage.rs</Value>
+      <Value>tests/rings.rs</Value>
+      <Value>M-SCHEDULE</Value>
+      <Value>V-M-SCHEDULE</Value>
+      <Value>target/acceptance/c-inner-rings/640-12.png</Value>
+      </MustExist>
+      <MustVerify><Module>M-WEEK</Module></MustVerify>
+      <MustVerify><Module>M-PAPER</Module></MustVerify>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify>
+      <MustVerify><Module>M-SCHEDULE</Module></MustVerify>
+      <MustOwn><Owner>GD-MAIN</Owner><Anchor>M-SCHEDULE</Anchor></MustOwn>
+      <MustOwn><Owner>VD-MAIN</Owner><Anchor>V-M-SCHEDULE</Anchor></MustOwn>
+      <MustLink><From>M-PAPER</From><To>M-SCHEDULE</To></MustLink>
+      <MustLink><From>M-WINDOW</From><To>M-SCHEDULE</To></MustLink>
+      <MustPassCommand>
+      <Command>node --test schedule/test.cjs</Command>
+      <Command>cargo test --locked</Command>
+      <Command>cargo build --locked --release</Command>
+      </MustPassCommand>
+    </TargetAssertions>
+    <DurableScope>
+      <GraphAnchors><M-PAPER /><M-WINDOW /><M-SCHEDULE /></GraphAnchors>
+      <VerificationAnchors><V-M-PAPER /><V-M-WINDOW /><V-M-SCHEDULE /></VerificationAnchors>
+      <GraphDocuments><GD-MAIN /></GraphDocuments>
+      <VerificationDocuments><VD-MAIN /></VerificationDocuments>
+    </DurableScope>
+    <ObservedWriteScope>
+      <File>src/paper.rs</File>
+      <File>src/main.rs</File>
+      <File>tests/paper.rs</File>
+      <File>src/schedule.rs</File>
+      <File>src/storage.rs</File>
+      <File>src/rings_dialog.rs</File>
+      <File>tests/storage.rs</File>
+      <File>tests/rings.rs</File>
+      <Glob>target/acceptance/c-inner-rings/**</Glob>
+    </ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001><Title>Геометрия и отрисовка</Title><DependsOn></DependsOn><AcceptanceCriteria><Criterion>AC-03, AC-06. Белое поле, рост от центра, стрелка поверх, отдельный флаг видимости. Проверить размеры, DPI и слои; снимки 400/640 × 0/1/5/12 в target/acceptance/c-inner-rings.</Criterion></AcceptanceCriteria><Verification><Command>cargo test --locked --test rings --test paper</Command></Verification></T-001>
+      <T-002><Title>Сохранение настройки</Title><DependsOn></DependsOn><AcceptanceCriteria><Criterion>AC-04, AC-06. Значение по умолчанию включено, совместимость старых файлов, сохранение без изменения списка и защита от конфликтов.</Criterion></AcceptanceCriteria><Verification><Command>cargo test --locked --lib --test storage</Command></Verification></T-002>
+      <T-003><Title>Меню и интеграция</Title><DependsOn>T-001, T-002</DependsOn><AcceptanceCriteria><Criterion>ПКМ с отметкой, перерисовка основного окна и превью, ошибки без ложного сохранения; не записывать черновик, демо изолировано.</Criterion></AcceptanceCriteria><Verification><Command>cargo test --locked --bin w-clock</Command></Verification></T-003>
+      <T-004><Title>Контроль и сборка</Title><DependsOn>T-003</DependsOn><AcceptanceCriteria><Criterion>Проверить снимки, обновить граф и проверки. Ручные сценарии T-006, включая перезапуск, меню, отмену, ошибки и центр 0→12→0, оставить на живую приёмку до архивации.</Criterion></AcceptanceCriteria><Verification><Command>cargo build --locked --release</Command></Verification></T-004>
+    </ImplementationPlan>
+  </C-INNER-RINGS>
+</GraceChangePlan>

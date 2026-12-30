@@ -1,0 +1,5 @@
+<GraceDeployment graceVersion="4.0">
+  <Applicability>applicable</Applicability>
+  <Target>Windows и macOS; отдельные сборки, дополнительные процессы по запросу.</Target>
+  <Notes>Проверить запуск без сети и сохранность расписаний при обновлении. Откат заменой сборки без удаления данных.</Notes>
+</GraceDeployment>

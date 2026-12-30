@@ -1,0 +1,24 @@
+[package]
+name = "w-clock-calendar"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Isolated read-only Yandex CalDAV core for W-Clock"
+
+[lib]
+name = "w_clock_calendar"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+httpdate = "1"
+quick-xml = "0.43"
+url = "2.5"
+# Blocking HTTPS. rustls verifies certificates through the operating-system verifier,
+# using the ring provider (no C toolchain-heavy AWS-LC build).
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+chrono-tz = "0.10.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

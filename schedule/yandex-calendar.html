@@ -1,0 +1,1824 @@
+<!doctype html>
+<!-- Интерактивный макет: только локальные демо-данные, без сети. Только Яндекс Календарь → часы. -->
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#263337">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>W–Clock · Яндекс Календарь — интерактивный макет</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #263337;
+      --paper: #fbf8f2;
+      --surface: #fffdf8;
+      --surface-2: #f5f0e7;
+      --surface-3: #ebe4d7;
+      --ink: #1f333a;
+      --ink-soft: #40545a;
+      --muted: #61706b;
+      --line: #d9d0c1;
+      --line-strong: #c1b6a4;
+      --green: #0a7b68;
+      --green-deep: #075d50;
+      --green-soft: #dcebe2;
+      --coral: #ca523a;
+      --coral-deep: #9c3c29;
+      --coral-soft: #f8dfd5;
+      --gold: #916d22;
+      --font-serif: Georgia, "Times New Roman", "Noto Serif", serif;
+      --font-ui: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { scroll-behavior: smooth; scrollbar-gutter: stable; }
+    body {
+      margin: 0;
+      min-width: 300px;
+      min-height: 100vh;
+      color: #fcf2df;
+      font: 14px/1.5 var(--font-ui);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(ellipse 52% 62% at 21% 44%, rgba(101, 155, 138, .17), transparent 66%),
+        radial-gradient(ellipse 44% 40% at 94% 4%, rgba(255, 213, 161, .08), transparent 65%),
+        repeating-linear-gradient(0deg, rgba(255, 255, 255, .014) 0 1px, transparent 1px 4px);
+      background-attachment: fixed;
+    }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
+    h1, h2, h3, h4, p, ol, ul, fieldset { margin-top: 0; }
+    ::selection { background: #cde3d8; color: var(--ink); }
+    :focus-visible { outline: 2px solid #c25b3e; outline-offset: 2px; }
+    :focus:not(:focus-visible) { outline: none; }
+
+    .visually-hidden {
+      position: absolute !important;
+      width: 1px !important;
+      height: 1px !important;
+      padding: 0 !important;
+      margin: -1px !important;
+      overflow: hidden !important;
+      clip: rect(0 0 0 0) !important;
+      white-space: nowrap !important;
+      border: 0 !important;
+    }
+
+    /* ---------- обложка и лист Paper ---------- */
+
+    .masthead {
+      width: min(1360px, calc(100% - 48px));
+      margin-inline: auto;
+      padding: 18px 0 11px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand-mark { width: 36px; height: 36px; flex: none; }
+    .brand-word { color: #fcf2df; font-size: 12.5px; font-weight: 800; line-height: 1; letter-spacing: .19em; }
+    .brand-sep { width: 1px; height: 20px; background: rgba(252, 242, 223, .24); }
+    .brand-tag { color: #c4d3cb; font: italic 17px/1 var(--font-serif); }
+    .mast-note { display: inline-flex; align-items: center; gap: 7px; margin: 0; color: #aabdb5; font-size: 11px; letter-spacing: .025em; flex-wrap: wrap; }
+    .mast-note .sep { opacity: .5; }
+
+    .sheet {
+      position: relative;
+      width: min(1360px, calc(100% - 48px));
+      margin: 0 auto 48px;
+      padding: clamp(22px, 2.5vw, 34px);
+      border: 1px solid rgba(255, 255, 255, .55);
+      border-radius: 30px;
+      background: var(--paper);
+      color: var(--ink);
+      box-shadow: 0 28px 74px rgba(3, 15, 18, .45), inset 0 1px 0 rgba(255, 255, 255, .8);
+    }
+
+    .hero { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 18px 32px; }
+    .hero-copy { flex: 1 1 480px; min-width: 0; }
+    .kicker { margin: 0; color: var(--green-deep); font: 700 10.5px/1.45 var(--font-ui); letter-spacing: .15em; text-transform: uppercase; }
+    .kicker .accent { color: var(--coral); }
+    .kicker > span { opacity: .55; }
+    .hero h1 {
+      margin: 7px 0 10px;
+      color: var(--ink);
+      font: 400 clamp(27px, 3.35vw, 44px)/1.05 var(--font-serif);
+      letter-spacing: -.015em;
+    }
+    .hero h1 em { color: var(--green-deep); font-style: italic; }
+    .lede { margin: 0; max-width: 600px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.58; }
+
+    .flow-card {
+      flex: 0 1 352px;
+      min-width: 0;
+      padding: 12px 15px 11px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--surface-2);
+    }
+    .flow-label { margin: 0 0 8px; color: var(--green-deep); font: 700 10px/1.4 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; }
+    .flow-track { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 9px; }
+    .flow-node { display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--ink); font-size: 11.5px; font-weight: 650; white-space: nowrap; }
+    .y-badge { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; background: #fffdf8; color: #e33c1f; font: 700 16px/1 var(--font-ui); }
+    .flow-arrow { color: var(--coral); font: 400 22px/1 var(--font-serif); }
+    .watch-mini { flex: none; width: 23px; height: 23px; }
+    .flow-note { margin: 9px 0 0; padding-top: 8px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+
+    /* ---------- рабочая область ---------- */
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.06fr) minmax(0, .94fr);
+      align-items: start;
+      gap: clamp(24px, 3vw, 42px);
+      margin-top: 22px;
+      padding-top: 22px;
+      border-top: 1px solid var(--line);
+    }
+    .watch-pane { min-width: 0; padding-right: clamp(20px, 2.8vw, 40px); border-right: 1px solid var(--line); align-self: start; }
+    .sync-pane { min-width: 0; }
+    .watch-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 6px 14px; }
+    .eyebrow { margin: 0; color: var(--green-deep); font: 700 10px/1.4 var(--font-ui); letter-spacing: .13em; text-transform: uppercase; }
+    .watch-head h2, .sync-head h2 { margin: 3px 0 0; color: var(--ink); font: 400 clamp(25px, 2.4vw, 33px)/1.08 var(--font-serif); letter-spacing: -.012em; }
+    .dial-summary { flex: none; margin: 4px 0 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--ink-soft); font-size: 10.5px; line-height: 1.45; white-space: nowrap; }
+
+    .dial-wrap { width: 100%; max-width: 505px; margin: 5px auto 0; }
+    .week-dial { display: block; width: 100%; height: auto; overflow: visible; filter: drop-shadow(0 16px 18px rgba(62, 45, 24, .12)); }
+    .week-dial text { font-family: var(--font-ui); user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums; }
+    .week-dial .clock-text { font-family: var(--font-serif); letter-spacing: -.02em; }
+    .event-mark { cursor: pointer; outline: none; }
+    .event-mark.is-active .event-arc { filter: drop-shadow(0 0 2px rgba(31, 51, 58, .5)); }
+    .event-mark:focus-visible .event-arc { filter: drop-shadow(0 0 2px #fffdf8) drop-shadow(0 0 2px #1f333a); stroke-dasharray: 2.2 1.4; }
+    .day-label { pointer-events: none; }
+    .inner-day-label text { font-family: var(--font-serif); font-weight: 700; letter-spacing: 0; }
+    .dial-caption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin: 1px 4px 0; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+    .dial-caption > span { display: inline-flex; align-items: center; min-width: 0; }
+    .now-key { display: inline-block; flex: none; width: 15px; height: 3px; margin-right: 6px; border-radius: 2px; background: var(--coral); }
+    .dial-caption .tap-note { color: var(--muted); }
+
+    .dial-gap { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 9px; margin: 8px 4px 0; padding: 5px 10px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); color: var(--ink-soft); font-size: 10.5px; line-height: 1.35; }
+    .dial-gap > label { flex: none; color: var(--ink-soft); font-weight: 650; white-space: nowrap; }
+    .dial-gap input[type="range"] { flex: 1 1 110px; min-width: 80px; max-width: 190px; height: 24px; margin: 0; accent-color: var(--green); cursor: pointer; }
+    .dial-gap output { display: inline-grid; place-items: center; flex: none; min-width: 23px; height: 23px; padding: 0 5px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: 700 10.5px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+    .dial-gap-unit { margin-left: -5px; color: var(--muted); font-size: 10px; }
+    .dial-gap + .dial-gap { margin-top: 5px; }
+    .dial-day-label { flex: none; color: var(--ink-soft); font-weight: 650; white-space: nowrap; }
+    .dial-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 12px; }
+    .dial-choice label { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; color: var(--ink-soft); font-weight: 600; white-space: nowrap; cursor: pointer; }
+    .dial-choice input { width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
+
+    .legend-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 13px 2px 5px; }
+    .legend-head h3 { margin: 0; color: var(--ink-soft); font: 700 10.5px/1.4 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; }
+    .legend-head > span { color: var(--muted); font-size: 10px; }
+    .legend { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 0 14px; margin: 0; padding: 0; }
+    .legend-item { display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 6px 4px 5px; border-top: 1px solid var(--line); }
+    .legend-line { flex: none; width: 25px; margin-top: 7px; border-radius: 99px; }
+    .legend-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 6px; min-width: 0; line-height: 1.25; }
+    .legend-name { color: var(--ink); font-size: 11.5px; font-weight: 650; overflow-wrap: anywhere; }
+    .legend-meta { color: var(--muted); font-size: 10px; white-space: nowrap; }
+    .legend-empty { grid-column: 1 / -1; margin: 0; padding: 12px 14px; border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--surface-2); color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+    .legend-empty strong { color: var(--ink-soft); }
+
+    /* ---------- кнопки и поля ---------- */
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 15px; border: 1px solid transparent; border-radius: 999px;
+      background: transparent; color: var(--ink); font: 600 12px/1.25 var(--font-ui); white-space: nowrap;
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease, transform .15s ease;
+    }
+    .btn:hover:not(:disabled) { background: rgba(31, 51, 58, .06); }
+    .btn:active:not(:disabled) { transform: translateY(1px); }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { border-color: var(--ink); background: var(--ink); color: #fbf6ec; box-shadow: 0 7px 16px rgba(31, 51, 58, .15); }
+    .btn-primary:hover:not(:disabled) { border-color: var(--green-deep); background: var(--green-deep); color: #fffaf1; }
+    .btn-soft { border-color: var(--line); background: var(--surface-2); color: var(--ink-soft); }
+    .btn-soft:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface); color: var(--ink); }
+    .btn-add { padding: 8px 13px; border-color: #a4c5b8; background: var(--green-soft); color: var(--green-deep); font-size: 11.5px; }
+    .btn-add:hover:not(:disabled) { border-color: var(--green); background: #cfe5d8; color: var(--green-deep); }
+    .btn-add .plus { font: 500 17px/1 var(--font-ui); margin-top: -2px; }
+    .btn-quiet-danger { padding: 8px 12px; border-color: #dfc4b5; background: #fbf1e9; color: #85422e; font-size: 11.5px; }
+    .btn-quiet-danger:hover:not(:disabled) { border-color: #d6aa92; background: #f7e4d8; color: #753520; }
+    .btn-retry { padding: 7px 12px; border-color: #8d412e; background: #8d412e; color: #fff7ef; font-size: 11px; }
+    .btn-retry:hover:not(:disabled) { border-color: #75311f; background: #75311f; }
+    .spinner { display: none; flex: none; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+    .btn.is-busy .spinner { display: inline-block; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .control-label, .fact-label { color: var(--muted); font: 700 9.5px/1.35 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
+    .fact-label { font-size: 9px; letter-spacing: .055em; }
+
+    input.switch {
+      position: relative; display: inline-block; flex: none; width: 34px; height: 20px; margin: 0;
+      border: 1px solid var(--line-strong); border-radius: 999px; appearance: none; -webkit-appearance: none;
+      background: var(--surface-2); cursor: pointer; transition: background-color .16s ease, border-color .16s ease;
+    }
+    input.switch::after {
+      content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px;
+      border: 1px solid var(--line); border-radius: 50%; background: #fffdf8;
+      box-shadow: 0 2px 4px rgba(31, 51, 58, .16); transition: transform .16s ease, border-color .16s ease;
+    }
+    input.switch:checked { border-color: var(--green); background: var(--green); }
+    input.switch:checked::after { transform: translateX(14px); border-color: transparent; }
+    input.switch:disabled { opacity: .45; cursor: not-allowed; }
+    input.switch.switch-sm { width: 31px; height: 18px; }
+    input.switch.switch-sm::after { width: 12px; height: 12px; }
+    input.switch.switch-sm:checked::after { transform: translateX(13px); }
+
+    /* ---------- аккаунты ---------- */
+
+    .sync-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; }
+    .accounts-lede { margin: 8px 0 12px; max-width: 560px; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+    .account-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 8px; }
+    .account-tab {
+      display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; padding: 8px 10px;
+      border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2);
+      color: var(--ink); text-align: left;
+      transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease;
+    }
+    .account-tab:hover { border-color: var(--line-strong); background: var(--surface); }
+    .account-tab.is-active { border-color: #80aa9b; background: var(--surface); box-shadow: 0 0 0 2px rgba(10, 123, 104, .08), 0 6px 14px rgba(31, 51, 58, .06); }
+    .avatar { display: grid; place-items: center; flex: none; width: 31px; height: 31px; border-radius: 50%; background: var(--avatar, var(--green)); color: #fffaf0; font: 700 10.5px/1 var(--font-ui); letter-spacing: .03em; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22); }
+    .avatar-lg { width: 43px; height: 43px; font-size: 13px; }
+    .tab-copy { display: flex; flex-direction: column; flex: 1 1 auto; gap: 1px; min-width: 0; }
+    .tab-name { overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 650; white-space: nowrap; text-overflow: ellipsis; }
+    .tab-email { overflow: hidden; color: var(--muted); font-size: 10px; white-space: nowrap; text-overflow: ellipsis; }
+    .tab-status { flex: none; width: 8px; height: 8px; margin-left: 2px; border-radius: 50%; background: #b3a896; box-shadow: 0 0 0 3px rgba(179, 168, 150, .15); }
+    .tab-status.is-ok { background: var(--green); box-shadow: 0 0 0 3px rgba(10, 123, 104, .12); }
+    .tab-status.is-paused { background: #b28a2a; box-shadow: 0 0 0 3px rgba(178, 138, 42, .14); }
+    .tab-status.is-error { background: var(--coral); box-shadow: 0 0 0 3px rgba(202, 82, 58, .13); }
+    .tab-status.is-working { background: var(--green); animation: pulse 1s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .35; } }
+
+    .account-panel { margin-top: 14px; }
+    .account-panel:focus { outline: none; }
+    .account-panel:focus-visible { outline: 2px solid var(--coral); outline-offset: 4px; border-radius: 12px; }
+    .active-account { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 0 2px; }
+    .active-identity { display: flex; align-items: center; flex: 1 1 255px; gap: 10px; min-width: 0; }
+    .active-identity > div { min-width: 0; }
+    .active-identity h3 { margin: 0; color: var(--ink); font: 400 24px/1.15 var(--font-serif); letter-spacing: -.01em; }
+    .active-identity p { margin: 3px 0 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+    .status-chip { display: inline-flex; align-items: center; flex: none; gap: 6px; margin: 4px 0 0; padding: 5px 9px 5px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-2); color: var(--ink-soft); font-size: 10.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+    .status-chip i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #b3a896; }
+    .status-chip.is-ok { border-color: #b6d3c7; background: #f0f8f3; color: var(--green-deep); }
+    .status-chip.is-ok i { background: var(--green); }
+    .status-chip.is-paused { border-color: #ddc99e; background: #faf4e6; color: #70531c; }
+    .status-chip.is-paused i { background: #b28a2a; }
+    .status-chip.is-error { border-color: #e1b09e; background: #fbeddf; color: #7c3522; }
+    .status-chip.is-error i { background: var(--coral); }
+    .status-chip.is-working { border-color: #b6d3c7; background: #f0f8f3; color: var(--green-deep); }
+    .status-chip.is-working i { background: var(--green); animation: pulse 1s ease-in-out infinite; }
+
+    .sync-box { margin-top: 12px; padding: 13px 14px 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); transition: background-color .15s ease, border-color .15s ease; }
+    .sync-box.is-paused { background: #f8f2e6; border-color: #ddd0b9; }
+    .sync-box:focus { outline: none; }
+    .sync-box:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+    .sync-box-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .sync-mode { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+    .sync-mode-state { color: var(--ink); font-size: 15px; font-weight: 650; line-height: 1.25; }
+    .sync-mode-note { color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+    .sync-box-top input.switch { margin-top: 4px; }
+    .sync-facts { display: grid; grid-template-columns: 1.42fr 1fr .78fr; gap: 9px 12px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--line); }
+    .sync-fact { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+    .sync-fact strong { color: var(--ink); font-size: 12px; font-weight: 650; line-height: 1.35; white-space: nowrap; }
+    .sync-fact strong time { color: inherit; }
+    .sync-fact select { width: 100%; min-width: 0; height: 30px; padding: 0 23px 0 8px; border: 1px solid var(--line); border-radius: 8px; background-color: var(--surface-2); color: var(--ink); font-size: 11.5px; font-weight: 600; cursor: pointer; }
+    .sync-fact select:hover:not(:disabled) { border-color: var(--line-strong); }
+    .sync-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .sync-hint { margin: 10px 1px 0; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+
+    .sync-error { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 10px; margin-top: 10px; padding: 11px 12px 11px 13px; border: 1px solid #e0b19e; border-radius: 14px; background: #f9e7de; color: #70301f; }
+    .sync-error:focus { outline: none; }
+    .sync-error:focus-visible { outline: 2px solid var(--coral); outline-offset: 2px; }
+    .sync-error-mark { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border: 1px solid #d5a18e; border-radius: 50%; background: #fff6ef; color: #8e3a25; font: 700 14px/1 var(--font-serif); }
+    .sync-error-copy { flex: 1 1 235px; min-width: 0; }
+    .sync-error-copy strong { display: block; color: #702f1e; font-size: 12px; font-weight: 700; line-height: 1.35; }
+    .sync-error-copy p { margin: 3px 0 0; font-size: 10.5px; line-height: 1.45; color: #7c3e2e; }
+    .sync-error .btn-retry { flex: none; }
+
+    .calendars-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 16px 2px 7px; }
+    .calendars-head h3 { margin: 0; color: var(--ink); font: 400 20px/1.2 var(--font-serif); }
+    .calendars-head p { margin: 0; color: var(--muted); font-size: 10.5px; }
+    .cal-list { display: flex; flex-direction: column; gap: 8px; }
+    .calendar-card { position: relative; min-width: 0; padding: 10px 12px 10px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); transition: border-color .15s ease, background-color .15s ease; }
+    .calendar-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: 14px 0 0 14px; background: var(--cal-color, var(--line-strong)); opacity: .95; }
+    .calendar-card.is-off { background: var(--surface-2); }
+    .calendar-card.is-off::before { opacity: .26; }
+    .cal-head { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 5px 9px; }
+    .cal-swatch { flex: none; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: var(--cal-color, #b3a896); box-shadow: 0 0 0 2px rgba(255, 255, 255, .55); }
+    .calendar-card:not(.is-shown) .cal-swatch { opacity: .45; }
+    .cal-title { flex: 1 1 130px; min-width: 0; }
+    .cal-title h4 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 650; line-height: 1.3; }
+    .cal-title p { margin: 2px 0 0; color: var(--muted); font-size: 10px; line-height: 1.35; }
+    .calendar-card.is-off .cal-title h4 { color: var(--ink-soft); }
+    .cal-connect { display: inline-flex; align-items: center; flex: none; gap: 6px; margin-left: auto; padding-top: 1px; color: var(--ink-soft); font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+    .cal-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+    .calendar-card.is-off .cal-controls { opacity: .48; }
+    .cal-control { display: inline-flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; color: var(--ink-soft); font-size: 10.5px; line-height: 1.3; }
+    .cal-vis { font-weight: 600; cursor: pointer; }
+    .cal-check { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
+    .cal-check:disabled { cursor: not-allowed; }
+    .cal-thickness { flex: 1 1 150px; }
+    .cal-thickness input[type="range"] { flex: 1 1 62px; min-width: 50px; width: 100%; max-width: 150px; height: 24px; margin: 0; accent-color: var(--cal-color, var(--green)); cursor: pointer; }
+    .cal-thickness input[type="range"]:disabled { cursor: not-allowed; }
+    .range-out { display: grid; place-items: center; flex: none; width: 23px; height: 23px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); color: var(--ink); font: 700 10.5px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+    .cal-color { flex: none; cursor: pointer; }
+    .cal-color input[type="color"] { flex: none; width: 25px; height: 25px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 50%; background: none; cursor: pointer; appearance: none; -webkit-appearance: none; }
+    .cal-color input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+    .cal-color input[type="color"]::-webkit-color-swatch { border: 1px solid rgba(31, 51, 58, .14); border-radius: 50%; }
+    .cal-color input[type="color"]::-moz-color-swatch { border: 0; border-radius: 50%; }
+    .cal-color input[type="color"]:disabled { cursor: not-allowed; }
+
+    .sheet-foot { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 7px 20px; margin-top: 22px; padding-top: 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+    .sheet-foot > span { max-width: 700px; }
+    .footer-flow { white-space: nowrap; }
+    .footer-flow .sep { opacity: .5; }
+
+    /* ---------- диалог, подсказка события, тост ---------- */
+
+    dialog.modal { width: min(560px, calc(100vw - 28px)); max-width: none; max-height: none; margin: auto; padding: 0; border: 0; border-radius: 22px; background: transparent; color: var(--ink); overflow: visible; }
+    dialog.modal::backdrop { background: rgba(12, 26, 29, .68); backdrop-filter: blur(4px); }
+    .modal-card { position: relative; max-height: calc(100vh - 28px); margin: 0; padding: 26px 26px 20px; overflow: auto; border: 1px solid rgba(255, 255, 255, .55); border-radius: 22px; background: var(--paper); box-shadow: 0 28px 80px rgba(1, 12, 15, .5); }
+    .modal-close { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: transparent; color: var(--muted); font: 400 24px/1 var(--font-ui); }
+    .modal-close:hover { background: var(--surface-2); color: var(--ink); }
+    .modal-kicker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 0 36px 8px 0; color: var(--green-deep); font: 700 10px/1.4 var(--font-ui); letter-spacing: .1em; text-transform: uppercase; }
+    .demo-badge { display: inline-block; padding: 3px 7px; border: 1px solid #a4c5b8; border-radius: 999px; background: var(--green-soft); color: var(--green-deep); font-size: 9.5px; letter-spacing: .06em; }
+    .modal-card h2 { margin: 0 36px 8px 0; color: var(--ink); font: 400 clamp(28px, 4vw, 36px)/1.08 var(--font-serif); letter-spacing: -.01em; }
+    .modal-lede { margin: 0 0 14px; color: var(--ink-soft); font-size: 12.5px; line-height: 1.55; }
+    .demo-list { display: flex; flex-direction: column; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+    .demo-option { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); cursor: pointer; transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease; }
+    .demo-option:hover { border-color: var(--line-strong); }
+    .demo-option:has(.demo-radio:checked) { border-color: #7fae9d; background: #f2f8f3; box-shadow: 0 0 0 2px rgba(10, 123, 104, .08); }
+    .demo-option:has(.demo-radio:focus-visible) { outline: 2px solid var(--coral); outline-offset: 2px; }
+    .demo-option-copy { display: flex; flex-direction: column; flex: 1 1 auto; gap: 2px; min-width: 0; }
+    .demo-option-copy strong { color: var(--ink); font-size: 13px; line-height: 1.3; }
+    .demo-option-copy small { color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+    .demo-radio { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--green); cursor: pointer; }
+    .app-sample { margin: 0 0 10px; padding: 9px 12px 8px; border: 1px dashed var(--line-strong); border-radius: 14px; background: var(--surface-2); }
+    .app-sample-title { margin: 0 0 5px; color: var(--green-deep); font: 700 9.5px/1.4 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
+    .app-sample-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 1px 10px; margin: 0; padding: 5px 0; border-top: 1px solid var(--line); font-size: 11px; line-height: 1.4; }
+    .app-sample-key { flex: 0 0 116px; color: var(--muted); }
+    .app-sample-value { min-width: 0; color: var(--ink); font: 600 12px/1.4 var(--font-mono); overflow-wrap: anywhere; }
+    .demo-note { margin: 0 0 12px; color: var(--ink-soft); font-size: 11px; line-height: 1.5; }
+    .demo-empty { margin: 4px 0 0; padding: 14px; border: 1px dashed var(--line-strong); border-radius: 14px; background: var(--surface-2); color: var(--ink-soft); font-size: 12px; line-height: 1.5; }
+    .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .modal-small { margin: 10px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+
+    .event-tip { position: fixed; z-index: 120; left: 0; top: 0; width: max-content; max-width: min(310px, calc(100vw - 24px)); padding: 11px 13px 12px; border: 1px solid rgba(255, 255, 255, .65); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: 0 16px 40px rgba(10, 23, 25, .28); pointer-events: none; font-size: 11.5px; line-height: 1.45; }
+    .tip-top { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+    .tip-swatch { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+    .tip-title { display: block; color: var(--ink); font: 600 15px/1.3 var(--font-ui); letter-spacing: -.005em; }
+    .tip-when { margin: 4px 0 0; color: var(--ink-soft); }
+    .tip-place { margin: 4px 0 0; color: var(--ink); }
+    .tip-owner { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--line); color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+
+    .toast { position: fixed; z-index: 200; left: 50%; bottom: 24px; max-width: min(540px, calc(100vw - 28px)); padding: 10px 16px; border: 1px solid rgba(255, 255, 255, .16); border-radius: 999px; background: #1b2b2e; color: #fff8ec; font-size: 11.5px; line-height: 1.4; text-align: center; box-shadow: 0 14px 34px rgba(0, 0, 0, .35); pointer-events: none; opacity: 0; transform: translate(-50%, 8px); transition: opacity .18s ease, transform .18s ease; }
+    .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+
+    .noscript { width: min(720px, calc(100% - 28px)); margin: 16px auto; padding: 14px 16px; border: 1px solid #e0b19e; border-radius: 14px; background: #f9e7de; color: #70301f; font-size: 13px; }
+
+    /* ---------- адаптация ---------- */
+
+    @media (min-width: 1001px) and (min-height: 760px) {
+      .watch-pane { position: sticky; top: 12px; }
+    }
+    @media (max-width: 1000px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+      .watch-pane, .sync-pane { width: 100%; max-width: 660px; margin-inline: auto; }
+      .watch-pane { padding-right: 0; padding-bottom: 22px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .dial-wrap { max-width: 540px; }
+    }
+    @media (max-width: 600px) {
+      .masthead, .sheet { width: calc(100% - 20px); }
+      .masthead { padding: 12px 0 8px; gap: 8px 12px; }
+      .brand-tag { font-size: 15px; }
+      .mast-note { font-size: 10px; }
+      .sheet { margin-bottom: 20px; padding: 19px 14px 16px; border-radius: 22px; }
+      .hero { gap: 15px 20px; }
+      .hero h1 { margin-top: 5px; }
+      .lede { font-size: 12px; }
+      .flow-card { flex-basis: 100%; padding: 11px 12px 10px; }
+      .workspace { margin-top: 17px; padding-top: 17px; gap: 19px; }
+      .watch-pane { padding-bottom: 18px; }
+      .dial-wrap { margin-top: 2px; }
+      .dial-caption .tap-note { display: none; }
+      .legend { grid-template-columns: minmax(0, 1fr); }
+      .sync-head .btn-add { width: 100%; }
+      .account-tabs { grid-template-columns: minmax(0, 1fr); }
+      .status-chip { margin-left: 0; }
+      .sync-facts { grid-template-columns: 1fr 1fr; }
+      .sync-fact-last { grid-column: 1 / -1; }
+      .sync-actions .btn { flex: 1 1 auto; }
+      .cal-controls { gap: 4px 11px; }
+      .cal-color { margin-left: auto; }
+      .sheet-foot { margin-top: 18px; }
+      .footer-flow { white-space: normal; }
+      dialog.modal { width: calc(100vw - 20px); }
+      .modal-card { padding: 22px 17px 16px; border-radius: 20px; }
+      .modal-actions .btn { flex: 1 1 auto; }
+      .toast { bottom: 12px; border-radius: 16px; }
+    }
+    @media (max-width: 430px) {
+      .cal-thickness { flex-basis: 100%; order: 3; }
+      .sync-error .btn-retry { width: 100%; }
+      .brand-word { letter-spacing: .14em; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+      html { scroll-behavior: auto; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand" aria-label="W–Clock, Бумага">
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
+        <circle cx="20" cy="20" r="17.5" fill="#fbf8f2" stroke="#fcf2df" stroke-width="1.5" opacity=".92"/>
+        <path d="M20 11.5V6.5M20 33.5V28.5M11.5 20H6.5M33.5 20H28.5" stroke="#93a9a1" stroke-width="1"/>
+        <path d="M20 20L20 8.5" stroke="#d66144" stroke-width="2" stroke-linecap="round"/>
+        <path d="M20 17.5L23.4 20L20 22.5L16.6 20Z" fill="#d66144"/>
+        <circle cx="20" cy="20" r="2.2" fill="#4fae8e"/>
+      </svg>
+      <span class="brand-word">W–CLOCK</span>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <span class="brand-tag">Яндекс Календарь</span>
+    </div>
+    <p class="mast-note">Интерактивный макет <span class="sep" aria-hidden="true">·</span> демо, без сети</p>
+  </header>
+
+  <main class="sheet">
+    <header class="hero">
+      <div class="hero-copy">
+        <p class="kicker">Часы <span aria-hidden="true">·</span> <span class="accent">Яндекс Календарь</span></p>
+        <h1>Неделя из Яндекса —<br>на одном <em>циферблате.</em></h1>
+        <p class="lede">Подключите аккаунты Яндекса и выберите календари. Встречи появятся кольцами на недельном круге и останутся на часах, даже если синхронизация временно недоступна.</p>
+      </div>
+      <aside class="flow-card" aria-label="Направление данных: только из Яндекс Календаря в часы W–Clock">
+        <p class="flow-label">Только Яндекс → часы</p>
+        <div class="flow-track" aria-hidden="true">
+          <span class="flow-node"><span class="y-badge">Я</span>Яндекс Календарь</span>
+          <span class="flow-arrow">→</span>
+          <span class="flow-node">
+            <svg class="watch-mini" viewBox="0 0 24 24" focusable="false">
+              <circle cx="12" cy="12" r="8.6" fill="#fffdf8" stroke="#0a7b68" stroke-width="1.8"/>
+              <path d="M12 12V7.4" stroke="#ca523a" stroke-width="1.9" stroke-linecap="round"/>
+              <circle cx="12" cy="12" r="1.7" fill="#0a7b68"/>
+            </svg>
+            W–Clock
+          </span>
+        </div>
+        <p class="flow-note">Одностороннее чтение: часы получают события, но ничего не записывают обратно в Яндекс.</p>
+      </aside>
+    </header>
+
+    <div class="workspace">
+      <section class="watch-pane" aria-labelledby="watchTitle">
+        <div class="watch-head">
+          <div>
+            <p class="eyebrow">Живой недельный круг · МСК</p>
+            <h2 id="watchTitle">Неделя на часах</h2>
+          </div>
+          <p class="dial-summary" id="dialSummary" role="status" aria-live="polite">…</p>
+        </div>
+        <div class="dial-wrap">
+          <svg class="week-dial" id="weekDial" viewBox="0 0 698 698" role="group" aria-label="Живой недельный круг событий"></svg>
+        </div>
+        <div class="dial-caption">
+          <span><i class="now-key" aria-hidden="true"></i>Красная стрелка — сейчас, МСК</span>
+          <span>Пн → Вс · 168 часов</span>
+          <span class="tap-note">Наведите или коснитесь дуги — детали события</span>
+        </div>
+        <div class="dial-gap">
+          <label for="ringGap">Зазор между кольцами</label>
+          <input type="range" id="ringGap" min="0" max="8" step="1" value="2" aria-valuetext="2 пикселя">
+          <output id="ringGapOut" for="ringGap">2</output>
+          <span class="dial-gap-unit" aria-hidden="true">px</span>
+        </div>
+        <div class="dial-gap">
+          <span class="dial-day-label" id="weekdayPlacementLabel">Дни недели</span>
+          <div class="dial-choice" id="weekdayPlacement" role="radiogroup" aria-labelledby="weekdayPlacementLabel">
+            <label><input type="radio" name="weekdayPlacement" value="inside" checked>Внутри</label>
+            <label><input type="radio" name="weekdayPlacement" value="outside">Снаружи</label>
+          </div>
+        </div>
+        <div class="legend-head">
+          <h3>На часах</h3>
+          <span>от центра к краю</span>
+        </div>
+        <ol class="legend" id="legend" aria-label="Видимые календари на часах"></ol>
+      </section>
+
+      <section class="sync-pane" aria-labelledby="accountsTitle">
+        <div class="sync-head">
+          <div>
+            <p class="eyebrow">Аккаунты и доступ</p>
+            <h2 id="accountsTitle">Яндекс-аккаунты</h2>
+          </div>
+          <button class="btn btn-add" id="openAddDialog" type="button" aria-haspopup="dialog" aria-controls="addDialog"><span class="plus" aria-hidden="true">+</span> Добавить аккаунт</button>
+        </div>
+        <p class="accounts-lede">Демо-профили для макета. Настоящий Яндекс здесь не подключается: только локальные демо-данные, сетевых запросов нет.</p>
+        <div class="account-tabs" id="accountTabs" role="tablist" aria-label="Яндекс-аккаунты"></div>
+        <section class="account-panel" id="accountPanel" role="tabpanel" tabindex="0"></section>
+      </section>
+    </div>
+
+    <footer class="sheet-foot">
+      <span>Демо-состояние живёт до перезагрузки страницы. Даты и события сгенерированы локально.</span>
+      <span class="footer-flow">Яндекс → часы <span class="sep" aria-hidden="true">·</span> только чтение</span>
+    </footer>
+  </main>
+
+  <dialog class="modal" id="addDialog" aria-labelledby="addTitle" aria-describedby="addDesc">
+    <form class="modal-card" id="addForm" method="dialog" novalidate>
+      <button class="modal-close" id="addClose" type="button" aria-label="Закрыть окно добавления аккаунта">×</button>
+      <p class="modal-kicker"><span class="demo-badge">Демо-вход</span> без сети</p>
+      <h2 id="addTitle">Добавить Яндекс Календарь</h2>
+      <p class="modal-lede" id="addDesc">Яндекс ID → Пароли приложений → Календарь → CalDAV. Только чтение со стороны часов: события приходят на циферблат, но часы ничего не записывают обратно.</p>
+      <div class="app-sample" role="group" aria-label="Статический образец логина и замаскированного пароля приложения">
+        <p class="app-sample-title">Статический образец</p>
+        <p class="app-sample-row"><span class="app-sample-key">Логин</span><code class="app-sample-value">demo.calendar@yandex.ru</code></p>
+        <p class="app-sample-row"><span class="app-sample-key">Пароль приложения</span><code class="app-sample-value">•••• •••• •••• ••••</code></p>
+      </div>
+      <p class="demo-note">Это не поля ввода: образец статичен и никуда не отправляется. Выберите готовый демо-профиль — его календари появятся в макете.</p>
+      <fieldset class="demo-list" id="demoList">
+        <legend class="visually-hidden">Доступные демо-профили</legend>
+      </fieldset>
+      <p class="demo-empty" id="demoEmpty" hidden>Все демо-профили уже добавлены. Перезагрузите страницу, чтобы вернуть исходные два аккаунта и начать заново.</p>
+      <div class="modal-actions">
+        <button class="btn btn-soft" id="addCancel" type="button">Отмена</button>
+        <button class="btn btn-primary" id="addSubmit" type="submit" disabled>Подключить демо</button>
+      </div>
+      <p class="modal-small">Только статические образцы и локальные демо-профили. Настоящих учётных данных, cookie и сетевых запросов нет.</p>
+    </form>
+  </dialog>
+
+  <div class="event-tip" id="eventTip" role="tooltip" aria-live="polite" hidden>
+    <div class="tip-top"><span class="tip-swatch" id="tipSwatch" aria-hidden="true"></span><span id="tipCalendar"></span></div>
+    <strong class="tip-title" id="tipTitle"></strong>
+    <p class="tip-when" id="tipWhen"></p>
+    <p class="tip-place" id="tipPlace"></p>
+    <p class="tip-owner" id="tipOwner"></p>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <noscript><p class="noscript">Для интерактивного макета включите JavaScript. Без него кнопки и недельный круг недоступны.</p></noscript>
+
+  <script>
+(function () {
+  'use strict';
+
+  var DAY = 86400000;
+  var WEEK = 10080;
+  var MSK_OFFSET = 3 * 3600000;
+  var TAU = Math.PI * 2;
+  var CENTER = 349;
+  var RING_START = 138;
+  var RING_LIMIT = 271;
+  var THICK_SCALE = 1.5;
+  var GAP_MIN = 0;
+  var GAP_MAX = 8;
+  var GAP_DEFAULT = 2;
+  var INNER_BAND_IN = 79;
+  var INNER_BAND_OUT = 135;
+  var INNER_LABEL_R = 99;
+  var INNER_TICK_MAJOR = 120;
+  var INNER_TICK_MINOR = 127;
+  var INNER_POINTER_START = 72;
+  var DAY_SHORT = ['ПН', 'ВТ', 'СР', 'ЧТ', 'ПТ', 'СБ', 'ВС'];
+  var DAY_FULL = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
+  var MONTH_GEN = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  var INTERVALS = [1, 5, 15, 30];
+
+  var els = {
+    weekDial: document.getElementById('weekDial'),
+    dialSummary: document.getElementById('dialSummary'),
+    legend: document.getElementById('legend'),
+    accountTabs: document.getElementById('accountTabs'),
+    accountPanel: document.getElementById('accountPanel'),
+    openAddDialog: document.getElementById('openAddDialog'),
+    addDialog: document.getElementById('addDialog'),
+    addForm: document.getElementById('addForm'),
+    addClose: document.getElementById('addClose'),
+    addCancel: document.getElementById('addCancel'),
+    addSubmit: document.getElementById('addSubmit'),
+    demoList: document.getElementById('demoList'),
+    demoEmpty: document.getElementById('demoEmpty'),
+    eventTip: document.getElementById('eventTip'),
+    tipSwatch: document.getElementById('tipSwatch'),
+    tipCalendar: document.getElementById('tipCalendar'),
+    tipTitle: document.getElementById('tipTitle'),
+    tipWhen: document.getElementById('tipWhen'),
+    tipPlace: document.getElementById('tipPlace'),
+    tipOwner: document.getElementById('tipOwner'),
+    toast: document.getElementById('toast')
+  };
+
+  els.gapRange = document.getElementById('ringGap');
+  els.gapOut = document.getElementById('ringGapOut');
+  els.weekdayPlacement = document.getElementById('weekdayPlacement');
+
+  var state = { accounts: [], activeId: null, addSelected: null, gap: GAP_DEFAULT, weekdayMode: 'inside' };
+  var tip = { hover: null, pinned: null, shown: null };
+  var toastTimer = 0;
+  var syncTimers = Object.create(null);
+  var dialWeekStart = null;
+  var dialDayKey = null;
+
+  // ---------- небольшие помощники ----------
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      if (ch === '&') return '&amp;';
+      if (ch === '<') return '&lt;';
+      if (ch === '>') return '&gt;';
+      if (ch === '"') return '&quot;';
+      return '&#39;';
+    });
+  }
+  function pad2(n) { return n < 10 ? '0' + n : String(n); }
+  function dayPercentText(p) {
+    return (Math.round((p.hh * 60 + p.mi) / 1440 * 1000) / 10).toFixed(1).replace('.', ',');
+  }
+  function fmt(n) { return String(Math.round(n * 1000) / 1000); }
+  function isHex(value) { return /^#[0-9a-fA-F]{6}$/.test(value); }
+  function plural(n, one, few, many) {
+    n = Math.abs(n) % 100;
+    var n1 = n % 10;
+    if (n > 10 && n < 20) return many;
+    if (n1 === 1) return one;
+    if (n1 >= 2 && n1 <= 4) return few;
+    return many;
+  }
+  function eventWord(n) { return n + ' ' + plural(n, 'событие', 'события', 'событий'); }
+  function ringWord(n) { return n + ' ' + plural(n, 'кольцо', 'кольца', 'колец'); }
+  function setText(el, text) { if (el && el.textContent !== text) el.textContent = text; }
+  function byFocusKey(key) { return document.querySelector('[data-focus-key="' + key + '"]'); }
+
+  function getAccount(id) {
+    for (var i = 0; i < state.accounts.length; i += 1) {
+      if (state.accounts[i].id === id) return state.accounts[i];
+    }
+    return null;
+  }
+  function getActiveAccount() { return getAccount(state.activeId); }
+  function findCalendar(acc, id) {
+    for (var i = 0; i < acc.calendars.length; i += 1) {
+      if (acc.calendars[i].id === id) return acc.calendars[i];
+    }
+    return null;
+  }
+  function getVisibleCals() {
+    var list = [];
+    state.accounts.forEach(function (acc) {
+      acc.calendars.forEach(function (cal) {
+        // Календарь без событий на этой неделе кольца и места не занимает.
+        if (cal.connected && cal.visible && cal.events.length) list.push({ acc: acc, cal: cal });
+      });
+    });
+    return list;
+  }
+  function findEvent(id) {
+    for (var i = 0; i < state.accounts.length; i += 1) {
+      var acc = state.accounts[i];
+      for (var j = 0; j < acc.calendars.length; j += 1) {
+        var cal = acc.calendars[j];
+        for (var k = 0; k < cal.events.length; k += 1) {
+          if (cal.events[k].id === id) return { acc: acc, cal: cal, ev: cal.events[k] };
+        }
+      }
+    }
+    return null;
+  }
+  function countAccountEvents(acc) {
+    return acc.calendars.reduce(function (sum, cal) { return sum + cal.events.length; }, 0);
+  }
+
+  // ---------- время (всё в МСК, UTC+3) ----------
+
+  function mskParts(ms) {
+    var d = new Date(ms + MSK_OFFSET);
+    return {
+      y: d.getUTCFullYear(), mo: d.getUTCMonth(), d: d.getUTCDate(),
+      dow: (d.getUTCDay() + 6) % 7, hh: d.getUTCHours(), mi: d.getUTCMinutes(), ss: d.getUTCSeconds()
+    };
+  }
+  function mskDayIndex(ms) { return Math.floor((ms + MSK_OFFSET) / DAY); }
+  function startOfWeekMs(ms) {
+    var p = mskParts(ms);
+    return Date.UTC(p.y, p.mo, p.d) - p.dow * DAY;
+  }
+  function dayKey(p) { return p.y + '-' + p.mo + '-' + p.d; }
+  function timeHM(minutes) { return pad2(Math.floor(minutes / 60)) + ':' + pad2(minutes % 60); }
+  function durationText(start, end) {
+    var m = end - start;
+    var h = Math.floor(m / 60);
+    var rest = m % 60;
+    if (h && rest) return h + ' ч ' + rest + ' мин';
+    if (h) return h + ' ч';
+    return rest + ' мин';
+  }
+  function dateWord(ms) {
+    var d = new Date(ms);
+    return d.getUTCDate() + ' ' + MONTH_GEN[d.getUTCMonth()];
+  }
+  function formatEventWhen(ev) {
+    var base = DAY_FULL[ev.day] + ', ' + dateWord(startOfWeekMs(Date.now()) + ev.day * DAY);
+    if (ev.start === 0 && ev.end >= 1440) return base + ' · весь день';
+    return base + ' · ' + timeHM(ev.start) + '–' + timeHM(ev.end) + ' · ' + durationText(ev.start, ev.end);
+  }
+  function fullDateTitle(ms) {
+    var p = mskParts(ms);
+    return p.d + ' ' + MONTH_GEN[p.mo] + ' ' + p.y + ', ' + pad2(p.hh) + ':' + pad2(p.mi) + ' МСК';
+  }
+  function lastSyncLabel(ms, now) {
+    var d = mskParts(ms);
+    var p = mskParts(now);
+    var diff = mskDayIndex(now) - mskDayIndex(ms);
+    var prefix;
+    if (diff === 0) prefix = 'сегодня';
+    else if (diff === 1) prefix = 'вчера';
+    else prefix = d.d + ' ' + MONTH_GEN[d.mo] + (d.y !== p.y ? ' ' + d.y : '');
+    return prefix + ', ' + pad2(d.hh) + ':' + pad2(d.mi) + ' МСК';
+  }
+  function formatCountdown(ms) {
+    var total = Math.max(0, Math.ceil(ms / 1000));
+    var minutes = Math.floor(total / 60);
+    var seconds = total % 60;
+    return minutes + ':' + pad2(seconds);
+  }
+  function nextSyncLabel(acc, now) {
+    if (acc.busy) return 'идёт обновление…';
+    if (acc.error) return 'после восстановления';
+    if (acc.paused) return 'на паузе';
+    if (!acc.nextSyncAt) return '—';
+    var left = acc.nextSyncAt - now;
+    if (left <= 0) return 'вот-вот';
+    return 'через ' + formatCountdown(left);
+  }
+
+  // ---------- демо-профили ----------
+
+  function ev(day, start, end, title, place) {
+    return { day: day, start: start, end: end, title: title, place: place };
+  }
+
+  function holidayName(date) {
+    var m = date.getUTCMonth() + 1;
+    var d = date.getUTCDate();
+    if (m === 1 && ((d >= 1 && d <= 6) || d === 8)) return 'Новогодние каникулы';
+    if (m === 1 && d === 7) return 'Рождество Христово';
+    if (m === 2 && d === 23) return 'День защитника Отечества';
+    if (m === 3 && d === 8) return 'Международный женский день';
+    if (m === 5 && d === 1) return 'Праздник Весны и Труда';
+    if (m === 5 && d === 9) return 'День Победы';
+    if (m === 6 && d === 12) return 'День России';
+    if (m === 11 && d === 4) return 'День народного единства';
+    return null;
+  }
+  function makeHolidayEvents(weekStart) {
+    var list = [];
+    for (var d = 0; d < 7; d += 1) {
+      var name = holidayName(new Date(weekStart + d * DAY));
+      if (name) list.push(ev(d, 0, 1440, name, 'Праздничный день'));
+    }
+    return list;
+  }
+
+  var DEMO = [
+    {
+      id: 'anna', name: 'Анна Соколова', email: 'anna.sokolova@yandex.ru', initials: 'АС', tone: '#2f7768',
+      calendars: [
+        {
+          name: 'Личный календарь', color: '#c05a3f', thickness: 5, connected: true, visible: true,
+          events: [
+            ev(0, 450, 510, 'Утренняя пробежка', 'Парк «Сокольники»'),
+            ev(1, 1140, 1230, 'Ужин с Марией', 'Кафе «Тёплый хлеб»'),
+            ev(3, 1110, 1170, 'Курс английского', 'Онлайн'),
+            ev(5, 660, 780, 'Продукты на неделю', 'Даниловский рынок'),
+            ev(6, 1020, 1080, 'Позвонить родителям', 'Телефон')
+          ]
+        },
+        {
+          name: 'Работа', color: '#2f6887', thickness: 4, connected: true, visible: true,
+          events: [
+            ev(0, 600, 620, 'Утренний стендап', 'Онлайн-комната команды'),
+            ev(0, 720, 810, 'Планирование квартала', 'Переговорная «Ладога»'),
+            ev(1, 600, 620, 'Утренний стендап', 'Онлайн-комната команды'),
+            ev(1, 900, 960, 'Встреча с дизайн-командой', 'Онлайн'),
+            ev(2, 600, 620, 'Утренний стендап', 'Онлайн-комната команды'),
+            ev(2, 660, 720, 'Синк с заказчиком', 'Онлайн-звонок'),
+            ev(3, 600, 620, 'Утренний стендап', 'Онлайн-комната команды'),
+            ev(3, 840, 930, 'Ревью макетов', 'Переговорная «Онега»'),
+            ev(4, 600, 620, 'Утренний стендап', 'Онлайн-комната команды'),
+            ev(4, 960, 1020, 'Итоги недели', 'Онлайн-комната команды')
+          ]
+        },
+        {
+          name: 'Праздники России', color: '#a27e26', thickness: 2, connected: true, visible: false,
+          holidays: true, events: []
+        }
+      ]
+    },
+    {
+      id: 'ilya', name: 'Илья Морозов', email: 'ilya.morozov@yandex.ru', initials: 'ИМ', tone: '#3f6481',
+      calendars: [
+        {
+          name: 'Университет', color: '#6d5b9c', thickness: 4, connected: true, visible: true,
+          events: [
+            ev(0, 660, 750, 'Лекция: алгоритмы', 'Корпус Б, ауд. 312'),
+            ev(2, 540, 630, 'Семинар по базам данных', 'Ауд. 208'),
+            ev(2, 1080, 1170, 'Консультация по курсовой', 'Онлайн'),
+            ev(4, 780, 900, 'Лабораторная работа', 'Компьютерный класс')
+          ]
+        },
+        {
+          name: 'Дом и семья', color: '#388065', thickness: 3, connected: true, visible: true,
+          events: [
+            ev(1, 1110, 1170, 'Купить продукты', 'Магазин у дома'),
+            ev(3, 1200, 1260, 'Ужин с семьёй', 'Дома'),
+            ev(5, 600, 720, 'Поездка на дачу', 'Дача'),
+            ev(6, 720, 780, 'Обед у родителей', 'Родители')
+          ]
+        },
+        {
+          name: 'Волонтёрство', color: '#936035', thickness: 3, connected: false, visible: true,
+          events: [
+            ev(3, 1080, 1200, 'Встреча волонтёров', 'Дом молодёжи'),
+            ev(5, 840, 1020, 'Сбор корма в приюте', 'Приют «Добрый дом»')
+          ]
+        }
+      ]
+    },
+    {
+      id: 'maria', name: 'Мария Лебедева', email: 'maria.lebedeva@yandex.ru', initials: 'МЛ', tone: '#7a4f63',
+      calendars: [
+        {
+          name: 'Личное', color: '#b35770', thickness: 4, connected: true, visible: true,
+          events: [
+            ev(0, 1200, 1260, 'Книжный клуб', 'Библиотека № 12'),
+            ev(4, 1140, 1260, 'Встреча с друзьями', 'Кафе «Место встречи»'),
+            ev(6, 600, 690, 'Завтрак и планы', 'Дома')
+          ]
+        },
+        {
+          name: 'Здоровье', color: '#3e8a7a', thickness: 3, connected: true, visible: true,
+          events: [
+            ev(1, 450, 510, 'Йога', 'Студия «Дыхание»'),
+            ev(3, 450, 510, 'Йога', 'Студия «Дыхание»'),
+            ev(5, 540, 630, 'Бассейн', 'Спорткомплекс «Волна»')
+          ]
+        },
+        {
+          name: 'Студия', color: '#2e6288', thickness: 4, connected: true, visible: false,
+          events: [
+            ev(1, 660, 750, 'Съёмка для бренда', 'Студия на Малой Бронной'),
+            ev(2, 840, 960, 'Обработка фотографий', 'Домашняя студия')
+          ]
+        }
+      ]
+    },
+    {
+      id: 'dmitry', name: 'Дмитрий Волков', email: 'dmitry.volkov@yandex.ru', initials: 'ДВ', tone: '#8a6039',
+      calendars: [
+        {
+          name: 'Проекты', color: '#33627a', thickness: 5, connected: true, visible: true,
+          events: [
+            ev(0, 570, 600, 'Планёрка команды', 'Офис, зал «Репин»'),
+            ev(2, 900, 990, 'Демо заказчику', 'Онлайн'),
+            ev(3, 720, 780, 'Разбор задач', 'Офис, 4 этаж'),
+            ev(4, 960, 1020, 'Ретроспектива', 'Онлайн')
+          ]
+        },
+        {
+          name: 'Спорт', color: '#ba523e', thickness: 3, connected: true, visible: true,
+          events: [
+            ev(1, 1200, 1290, 'Футбол', 'Крытый манеж'),
+            ev(5, 540, 660, 'Велопрогулка', 'Набережная')
+          ]
+        },
+        {
+          name: 'Поездки', color: '#7e5c97', thickness: 3, connected: false, visible: true,
+          events: [
+            ev(4, 1080, 1140, 'Купить билеты', 'Онлайн'),
+            ev(6, 480, 540, 'Сборы в поездку', 'Дома')
+          ]
+        }
+      ]
+    }
+  ];
+
+  function buildAccount(bp, now, index) {
+    var weekStart = startOfWeekMs(now);
+    var acc = {
+      id: bp.id, demoId: bp.id, name: bp.name, email: bp.email, initials: bp.initials, tone: bp.tone,
+      paused: false, intervalMin: 5,
+      lastSyncAt: now - (2 + index * 3) * 60000,
+      nextSyncAt: now + 5 * 60000,
+      busy: false, error: null, calendars: []
+    };
+    bp.calendars.forEach(function (cb, ci) {
+      var calId = bp.id + '-cal-' + (ci + 1);
+      var raw = cb.holidays ? makeHolidayEvents(weekStart) : cb.events;
+      var events = raw.map(function (e, ei) {
+        return {
+          id: calId + '-e' + (ei + 1), day: e.day, start: e.start, end: e.end,
+          title: e.title, place: e.place
+        };
+      });
+      acc.calendars.push({
+        id: calId, name: cb.name, color: cb.color.toLowerCase(), thickness: cb.thickness,
+        connected: !!cb.connected, visible: !!cb.visible, events: events
+      });
+    });
+    return acc;
+  }
+
+  function initState() {
+    var now = Date.now();
+    state.accounts = DEMO.slice(0, 2).map(function (bp, index) { return buildAccount(bp, now, index); });
+    state.activeId = state.accounts[0].id;
+  }
+
+  // ---------- циферблат ----------
+
+  function polar(minute, radius) {
+    var a = minute / WEEK * TAU;
+    return [Math.sin(a) * radius, -Math.cos(a) * radius];
+  }
+  function xy(p) { return fmt(p[0]) + ' ' + fmt(p[1]); }
+  function arcD(a, b, radius) {
+    var span = b - a;
+    if (span <= 0.01) return '';
+    if (span >= WEEK - 0.01) {
+      var h1 = polar(0, radius);
+      var h2 = polar(WEEK / 2, radius);
+      return 'M' + xy(h1) + ' A' + fmt(radius) + ' ' + fmt(radius) + ' 0 1 1 ' + xy(h2) +
+        ' A' + fmt(radius) + ' ' + fmt(radius) + ' 0 1 1 ' + xy(h1);
+    }
+    var p1 = polar(a, radius);
+    var p2 = polar(b, radius);
+    return 'M' + xy(p1) + ' A' + fmt(radius) + ' ' + fmt(radius) + ' 0 ' + (span > WEEK / 2 ? 1 : 0) + ' 1 ' + xy(p2);
+  }
+
+  function bandD(a, b, inner, outer) {
+    var p1 = polar(a, outer);
+    var p2 = polar(b, outer);
+    var p3 = polar(b, inner);
+    var p4 = polar(a, inner);
+    return 'M' + xy(p1) + ' A' + fmt(outer) + ' ' + fmt(outer) + ' 0 0 1 ' + xy(p2) +
+      ' L' + xy(p3) + ' A' + fmt(inner) + ' ' + fmt(inner) + ' 0 0 0 ' + xy(p4) + ' Z';
+  }
+
+  function ringLayout(cals) {
+    var gap = Math.max(GAP_MIN, Math.min(GAP_MAX, state.gap));
+    var cursor = RING_START;
+    var slots = cals.map(function (item, index) {
+      var width = Math.max(1, item.cal.thickness) * THICK_SCALE;
+      var slot = { center: cursor + width / 2, width: width };
+      cursor += width + (index < cals.length - 1 ? gap : 0);
+      return slot;
+    });
+    // Внешние радиусы следуют за фактической границей колец: при малом их числе
+    // смещение отрицательное и сжимает внешнюю часть, при большом — раздвигает.
+    return { slots: slots, gap: gap, edge: cursor, delta: cursor - RING_LIMIT };
+  }
+
+  function eventAria(ev, cal, acc) {
+    return ev.title + '. ' + formatEventWhen(ev) + '. Место: ' + ev.place + '. Календарь «' + cal.name + '», ' + acc.name + '.';
+  }
+
+  function renderDial() {
+    hideEventTip(true);
+    var now = Date.now();
+    var p = mskParts(now);
+    var ws = startOfWeekMs(now);
+    var visible = getVisibleCals();
+    var layout = ringLayout(visible);
+    var slots = layout.slots;
+    var delta = layout.delta;
+    var cx = CENTER;
+    var paperR = 320 + delta;
+    var guideR = 311 + delta;
+    var tickOuter = 286 + delta;
+    var labelRadius = 294 + delta;
+    var nowTip = 275 + delta;
+    var totalEvents = 0;
+    var min = p.dow * 1440 + p.hh * 60 + p.mi + p.ss / 60;
+    var percent = Math.floor(min / WEEK * 100);
+    var inside = state.weekdayMode === 'inside';
+    var dayPercent = dayPercentText(p);
+    var s = '<g transform="translate(' + fmt(cx) + ' ' + fmt(cx) + ')">';
+
+    s += '<circle r="' + fmt(paperR) + '" fill="#fff9ee" stroke="#d8cfc0" stroke-width="1"/>';
+
+    if (!inside) {
+      s += '<circle r="' + fmt(guideR) + '" fill="none" stroke="#d9d0c1" stroke-width="1" stroke-dasharray="1 7" opacity=".7"/>';
+      s += '<circle r="124" fill="none" stroke="#e7dfd2" stroke-width="1"/>';
+
+      for (var d = 0; d < 7; d += 1) {
+        var angle = d * 24 / 168 * TAU;
+        var a = [Math.sin(angle) * 124, -Math.cos(angle) * 124];
+        var b = [Math.sin(angle) * tickOuter, -Math.cos(angle) * tickOuter];
+        s += '<path d="M' + xy(a) + ' L' + xy(b) + '" stroke="#d7cdbd" stroke-width="1" stroke-dasharray="2 6" fill="none" opacity=".8"/>';
+      }
+    } else {
+      // Бумага: мягкие секторы выходных и персиковый — сегодняшнего дня.
+      for (var wd = 5; wd < 7; wd += 1) {
+        s += '<path d="' + bandD(wd * 1440, (wd + 1) * 1440, INNER_BAND_IN, INNER_BAND_OUT) + '" fill="#f3e8d8"/>';
+      }
+      s += '<path d="' + bandD(p.dow * 1440, (p.dow + 1) * 1440, INNER_BAND_IN, INNER_BAND_OUT) + '" fill="#fae0ce"/>';
+
+      for (var dd = 0; dd < 7; dd += 1) {
+        var boundary = dd * 24 / 168 * TAU;
+        var ba = [Math.sin(boundary) * INNER_BAND_IN, -Math.cos(boundary) * INNER_BAND_IN];
+        var bb = [Math.sin(boundary) * INNER_BAND_OUT, -Math.cos(boundary) * INNER_BAND_OUT];
+        s += '<path d="M' + xy(ba) + ' L' + xy(bb) + '" stroke="#8f8474" stroke-width="1.45" fill="none"/>';
+      }
+    }
+
+    var minorD = '';
+    var majorD = '';
+    var tickEnd = inside ? INNER_BAND_OUT : 124;
+    for (var h = 0; h < 168; h += 1) {
+      if (inside && h % 24 === 0) continue;
+      var startR = inside ? (h % 6 === 0 ? INNER_TICK_MAJOR : INNER_TICK_MINOR) : (h % 24 === 0 ? 105 : (h % 6 === 0 ? 113 : 117));
+      var t1 = polar(h * 60, startR);
+      var t2 = polar(h * 60, tickEnd);
+      var seg = 'M' + xy(t1) + ' L' + xy(t2);
+      if (h % 24 === 0) majorD += seg; else minorD += seg;
+    }
+    s += '<path d="' + minorD + '" fill="none" stroke="' + (inside ? '#8a8070' : '#b0a594') + '" stroke-width="' + (inside ? '.9' : '.85') + '"/>';
+    s += '<path d="' + majorD + '" fill="none" stroke="#8e8374" stroke-width="' + (inside ? '1.5' : '1.35') + '"/>';
+
+    if (!inside) {
+      s += '<circle r="100" fill="none" stroke="#e5dccd" stroke-width="3"/>';
+      s += '<path id="elapsedWeekArc" d="' + arcD(0, min, 100) + '" fill="none" stroke="#ca523a" stroke-width="3" stroke-linecap="round" opacity=".78"/>';
+    }
+
+    for (var r = 0; r < visible.length; r += 1) {
+      var item = visible[r];
+      var cal = item.cal;
+      var acc = item.acc;
+      var slot = slots[r];
+      // Область наведения не пересекает соседнее кольцо: не шире своей толщины и зазора.
+      var hitWidth = slot.width + layout.gap;
+      s += '<g class="ring-layer" data-calendar-id="' + esc(cal.id) + '">';
+      s += '<circle r="' + fmt(slot.center) + '" fill="none" stroke="' + esc(cal.color) + '" stroke-opacity=".16" stroke-width="' + fmt(slot.width) + '"/>';
+      for (var e = 0; e < cal.events.length; e += 1) {
+        var eo = cal.events[e];
+        var from = eo.day * 1440 + eo.start;
+        var to = eo.day * 1440 + eo.end;
+        var path = arcD(from, to, slot.center);
+        if (!path) continue;
+        totalEvents += 1;
+        s += '<g class="event-mark" data-event-id="' + esc(eo.id) + '" tabindex="0" role="button" aria-label="' + esc(eventAria(eo, cal, acc)) + '">';
+        s += '<path class="event-arc" d="' + path + '" fill="none" stroke="' + esc(cal.color) + '" stroke-width="' + fmt(slot.width) + '"/>';
+        s += '<path class="event-hit" d="' + path + '" fill="none" stroke="transparent" stroke-width="' + fmt(hitWidth) + '" pointer-events="stroke"/>';
+        s += '</g>';
+      }
+      s += '</g>';
+    }
+
+    var tipY = fmt(-nowTip);
+    s += '<g id="nowLayer" transform="rotate(' + fmt(min / WEEK * 360) + ')" pointer-events="none">';
+    if (inside) {
+      s += '<path d="M0 -' + fmt(INNER_POINTER_START) + ' L0 -' + fmt(INNER_BAND_IN - 3) + '" stroke="#c84e36" stroke-width="2.2" stroke-linecap="round" fill="none"/>';
+      s += '<path d="M0 -' + fmt(INNER_BAND_OUT) + ' L0 ' + tipY + '" stroke="#c84e36" stroke-width="2.2" stroke-linecap="round" fill="none"/>';
+    } else {
+      s += '<path d="M0 -124 L0 ' + tipY + '" stroke="#c84e36" stroke-width="2.2" stroke-linecap="round" fill="none"/>';
+    }
+    s += '<circle cy="' + tipY + '" r="9" fill="#c84e36" opacity=".14"/>';
+    s += '<circle cy="' + tipY + '" r="4.2" fill="#c84e36" stroke="#fff9ee" stroke-width="1.5"/>';
+    s += '</g>';
+
+    if (!inside) {
+      s += '<circle r="93" fill="#fff9ee" stroke="#d8cfc0" stroke-width="1"/>';
+      s += '<text x="0" y="-49" text-anchor="middle" fill="#0a7b68" font-size="9.5" font-weight="700" letter-spacing="1.4">СЕЙЧАС · МСК</text>';
+      s += '<text id="centerWeekday" x="0" y="-26" text-anchor="middle" fill="#40545a" font-size="11.5" font-weight="700" letter-spacing=".6">' + esc(DAY_FULL[p.dow].toUpperCase()) + '</text>';
+      s += '<text id="centerClock" class="clock-text" x="0" y="16" text-anchor="middle" fill="#1f333a" font-size="43">' + pad2(p.hh) + ':' + pad2(p.mi) + '</text>';
+      s += '<text id="centerDate" x="0" y="39" text-anchor="middle" fill="#40545a" font-size="12">' + p.d + ' ' + MONTH_GEN[p.mo] + '</text>';
+      s += '<text id="centerWeekPct" x="0" y="57" text-anchor="middle" fill="#61706b" font-size="9.5">прошло ' + percent + '% недели</text>';
+    } else {
+      s += '<text id="centerWeekday" class="clock-text" x="0" y="-18" text-anchor="middle" fill="#1f333a" font-size="22" font-weight="700" letter-spacing="0">' + esc(DAY_SHORT[p.dow]) + '</text>';
+      s += '<text id="centerClock" class="clock-text" x="0" y="16" text-anchor="middle" fill="#1f333a" font-size="39" font-weight="700">' + pad2(p.hh) + ':' + pad2(p.mi) + '</text>';
+      s += '<text id="centerWeekPct" class="clock-text" x="0" y="42" text-anchor="middle" fill="#61706b" font-size="11.5">Прошло ' + dayPercent + '% суток</text>';
+    }
+
+    if (!inside) {
+      for (var dl = 0; dl < 7; dl += 1) {
+        var dayAngle = (dl * 1440 + 720) / WEEK * TAU;
+        var lx = Math.sin(dayAngle) * labelRadius;
+        var ly = -Math.cos(dayAngle) * labelRadius;
+        var date = new Date(ws + dl * DAY);
+        var today = dl === p.dow;
+        if (today) s += '<circle cx="' + fmt(lx) + '" cy="' + fmt(ly) + '" r="21" fill="#f8dfd5" opacity=".68"/>';
+        s += '<g class="day-label" aria-hidden="true">';
+        s += '<text x="' + fmt(lx) + '" y="' + fmt(ly - 2) + '" text-anchor="middle" fill="' + (today ? '#b94631' : '#40545a') + '" font-size="14.5" font-weight="700" letter-spacing=".5">' + DAY_SHORT[dl] + '</text>';
+        s += '<text x="' + fmt(lx) + '" y="' + fmt(ly + 13) + '" text-anchor="middle" fill="' + (today ? '#9e3f2d' : '#61706b') + '" font-size="11">' + date.getUTCDate() + '</text>';
+        s += '</g>';
+      }
+    } else {
+      for (var di = 0; di < 7; di += 1) {
+        var innerAngle = (di * 1440 + 720) / WEEK * TAU;
+        var ilx = Math.sin(innerAngle) * INNER_LABEL_R;
+        var ily = -Math.cos(innerAngle) * INNER_LABEL_R;
+        var isToday = di === p.dow;
+        s += '<g class="day-label inner-day-label" aria-hidden="true">';
+        s += '<text x="' + fmt(ilx) + '" y="' + fmt(ily) + '" dy=".35em" text-anchor="middle" fill="' + (isToday ? '#c84e36' : '#1f333a') + '" font-size="19"' + (isToday ? ' style="text-decoration:underline;text-decoration-thickness:1.6px;text-underline-offset:3px"' : '') + '>' + DAY_SHORT[di] + '</text>';
+        s += '</g>';
+      }
+    }
+
+    s += '</g>';
+    els.weekDial.innerHTML = s;
+    els.weekDial.setAttribute('data-weekday-placement', state.weekdayMode);
+
+    if (visible.length) {
+      setText(els.dialSummary, ringWord(visible.length) + ' · ' + eventWord(totalEvents));
+    } else {
+      setText(els.dialSummary, 'Пока без колец');
+    }
+    els.weekDial.setAttribute('aria-label',
+      'Живой недельный круг. ' + DAY_FULL[p.dow] + ', ' + pad2(p.hh) + ':' + pad2(p.mi) + ' МСК. ' +
+      (visible.length ? 'Видно колец: ' + visible.length + ', событий: ' + totalEvents + '. ' : 'Видимых колец нет. ') +
+      'Красная стрелка показывает текущий момент недели.');
+
+    dialWeekStart = ws;
+    dialDayKey = dayKey(p);
+  }
+
+  function renderLegend() {
+    var visible = getVisibleCals();
+    if (!visible.length) {
+      els.legend.innerHTML = '<li class="legend-empty"><strong>Пока пусто.</strong> Подключите и покажите хотя бы один календарь — кольцо появится сразу.</li>';
+      return;
+    }
+    els.legend.innerHTML = visible.map(function (item) {
+      var cal = item.cal;
+      var owner = item.acc.name.split(' ')[0];
+      var h = Math.max(2, Math.round(cal.thickness * THICK_SCALE));
+      return '<li class="legend-item">' +
+        '<span class="legend-line" aria-hidden="true" style="height:' + h + 'px;background:' + esc(cal.color) + '"></span>' +
+        '<span class="legend-copy"><span class="legend-name">' + esc(cal.name) + '</span>' +
+        '<span class="legend-meta">' + esc(owner) + ' · ' + esc(eventWord(cal.events.length)) + '</span></span></li>';
+    }).join('');
+  }
+
+  function renderWatch() {
+    renderDial();
+    renderLegend();
+  }
+
+  // ---------- аккаунты ----------
+
+  function statusMeta(acc) {
+    if (acc.busy) return { cls: 'is-working', label: 'Обновление…' };
+    if (acc.error) return { cls: 'is-error', label: 'Ошибка синхронизации' };
+    if (acc.paused) return { cls: 'is-paused', label: 'На паузе' };
+    return { cls: 'is-ok', label: 'Синхронизация включена' };
+  }
+
+  function renderTabs() {
+    els.accountTabs.innerHTML = state.accounts.map(function (acc) {
+      var active = acc.id === state.activeId;
+      var status = statusMeta(acc);
+      return '<button type="button" class="account-tab' + (active ? ' is-active' : '') + '" role="tab" id="account-tab-' + esc(acc.id) + '"' +
+        ' aria-selected="' + (active ? 'true' : 'false') + '" aria-controls="accountPanel" tabindex="' + (active ? '0' : '-1') + '"' +
+        ' data-role="account-tab" data-account-id="' + esc(acc.id) + '" data-focus-key="account-tab-' + esc(acc.id) + '"' +
+        ' title="' + esc(acc.name + ' · ' + acc.email) + '">' +
+        '<span class="avatar" style="--avatar:' + esc(acc.tone) + '" aria-hidden="true">' + esc(acc.initials) + '</span>' +
+        '<span class="tab-copy"><span class="tab-name">' + esc(acc.name) + '</span><span class="tab-email">' + esc(acc.email) + '</span></span>' +
+        '<span class="tab-status ' + status.cls + '" role="img" aria-label="' + esc(status.label) + '"></span>' +
+        '</button>';
+    }).join('');
+  }
+
+  function intervalOptions(selected) {
+    return INTERVALS.map(function (m) {
+      return '<option value="' + m + '"' + (m === selected ? ' selected' : '') + '>' + m + ' мин</option>';
+    }).join('');
+  }
+
+  function renderCalendarCard(cal) {
+    var isOn = cal.connected && cal.visible;
+    var cardClass = 'calendar-card' + (cal.connected ? '' : ' is-off') + (isOn ? ' is-shown' : '');
+    var disabled = cal.connected ? '' : 'disabled ';
+    var meta = cal.events.length ? eventWord(cal.events.length) + ' на этой неделе' : 'На этой неделе событий нет';
+    if (cal.connected && !cal.visible) meta += ' · скрыт';
+    var rangeId = 'thick-' + cal.id;
+    var out = '<article class="' + cardClass + '" data-cal="' + esc(cal.id) + '" style="--cal-color:' + esc(cal.color) + '">';
+    out += '<div class="cal-head">';
+    out += '<span class="cal-swatch" aria-hidden="true"></span>';
+    out += '<div class="cal-title"><h4>' + esc(cal.name) + '</h4><p>' + esc(meta) + '</p></div>';
+    out += '<label class="cal-connect" title="Получать события этого календаря на часы">';
+    out += '<input type="checkbox" class="switch switch-sm" role="switch" data-role="connected" data-cal="' + esc(cal.id) + '" data-focus-key="connect-' + esc(cal.id) + '" aria-label="Подключить календарь «' + esc(cal.name) + '»" ' + (cal.connected ? 'checked ' : '') + '>';
+    out += '<span>' + (cal.connected ? 'Подключён' : 'Не подключён') + '</span></label>';
+    out += '</div>';
+    out += '<div class="cal-controls">';
+    out += '<label class="cal-control cal-vis"><input type="checkbox" class="cal-check" data-role="visible" data-cal="' + esc(cal.id) + '" data-focus-key="visible-' + esc(cal.id) + '" aria-label="Показывать календарь «' + esc(cal.name) + '» на часах" ' + (cal.visible ? 'checked ' : '') + disabled + '><span>Показывать</span></label>';
+    out += '<label class="cal-control cal-thickness"><span class="control-label">Толщина</span>';
+    out += '<input type="range" id="' + rangeId + '" min="1" max="8" step="1" value="' + cal.thickness + '" data-role="thickness" data-cal="' + esc(cal.id) + '" data-focus-key="thickness-' + esc(cal.id) + '" aria-label="Толщина кольца «' + esc(cal.name) + '»" aria-valuetext="' + cal.thickness + ' из 8" ' + disabled + '>';
+    out += '<output class="range-out" for="' + rangeId + '">' + cal.thickness + '</output></label>';
+    out += '<label class="cal-control cal-color"><span class="control-label">Цвет</span><input type="color" value="' + esc(cal.color) + '" data-role="color" data-cal="' + esc(cal.id) + '" data-focus-key="color-' + esc(cal.id) + '" aria-label="Цвет кольца «' + esc(cal.name) + '»" ' + disabled + '></label>';
+    out += '</div></article>';
+    return out;
+  }
+
+  function renderAccountPanel() {
+    var acc = getActiveAccount();
+    if (!acc) { els.accountPanel.innerHTML = ''; return; }
+    els.accountPanel.setAttribute('aria-labelledby', 'account-tab-' + acc.id);
+    var now = Date.now();
+    var sm = statusMeta(acc);
+    var lastLabel = lastSyncLabel(acc.lastSyncAt, now);
+    var lastTitle = fullDateTitle(acc.lastSyncAt);
+    var lastIso = new Date(acc.lastSyncAt).toISOString();
+    var nextLabel = nextSyncLabel(acc, now);
+    var busy = acc.busy;
+    var paused = acc.paused;
+    var modeState = busy ? 'Обновляю…' : acc.error ? 'Нужно восстановить' : paused ? 'Пауза' : 'Включена';
+    var modeNote = busy ? 'Запрашиваю данные у Яндекса…' : acc.error ? 'Автоповторы остановлены до восстановления' : paused ? 'Данные на часах сохранены' : 'Автообновление · интервал ' + acc.intervalMin + ' ' + plural(acc.intervalMin, 'минута', 'минуты', 'минут');
+    var p = [];
+
+    p.push('<header class="active-account">');
+    p.push('<div class="active-identity"><span class="avatar avatar-lg" style="--avatar:' + esc(acc.tone) + '" aria-hidden="true">' + esc(acc.initials) + '</span>');
+    p.push('<div><h3>' + esc(acc.name) + '</h3><p>' + esc(acc.email) + '</p></div></div>');
+    p.push('<p class="status-chip ' + sm.cls + '" role="status" aria-live="polite"><i aria-hidden="true"></i>' + esc(sm.label) + '</p>');
+    p.push('</header>');
+
+    p.push('<div class="sync-box' + (paused ? ' is-paused' : '') + (busy ? ' is-busy' : '') + '" id="syncBox" role="group" aria-label="Параметры синхронизации" tabindex="-1" aria-busy="' + (busy ? 'true' : 'false') + '">');
+    p.push('<div class="sync-box-top"><div class="sync-mode">');
+    p.push('<label class="control-label" for="syncToggle">Автосинхронизация</label>');
+    p.push('<strong class="sync-mode-state">' + esc(modeState) + '</strong>');
+    p.push('<span class="sync-mode-note">' + esc(modeNote) + '</span>');
+    p.push('</div>');
+    p.push('<input type="checkbox" class="switch" role="switch" id="syncToggle" data-role="sync-toggle" data-focus-key="sync-toggle" aria-label="Автосинхронизация аккаунта ' + esc(acc.name) + '" ' + (!paused ? 'checked ' : '') + '>');
+    p.push('</div>');
+    p.push('<div class="sync-facts">');
+    p.push('<div class="sync-fact sync-fact-last"><span class="fact-label">Последнее успешное обновление</span><strong id="lastSyncValue" title="' + esc(lastTitle) + '"><time datetime="' + esc(lastIso) + '">' + esc(lastLabel) + '</time></strong></div>');
+    p.push('<div class="sync-fact"><span class="fact-label">Следующее обновление</span><strong id="nextSyncValue">' + esc(nextLabel) + '</strong></div>');
+    p.push('<label class="sync-fact sync-fact-interval"><span class="fact-label">Интервал</span><select id="syncInterval" data-role="sync-interval" data-focus-key="sync-interval" aria-label="Интервал автоматической синхронизации">' + intervalOptions(acc.intervalMin) + '</select></label>');
+    p.push('</div>');
+    p.push('<div class="sync-actions">');
+    p.push('<button type="button" class="btn btn-primary sync-refresh' + (busy ? ' is-busy' : '') + '" data-role="refresh" data-focus-key="refresh" ' + (busy ? 'disabled ' : '') + 'title="Запросить данные Яндекса и обновить часы"><span class="spinner" aria-hidden="true"></span><span>' + (busy ? 'Обновляю…' : 'Обновить') + '</span></button>');
+    p.push('<button type="button" class="btn btn-quiet-danger" data-role="simulate-error" data-focus-key="simulate-error" ' + ((busy || acc.error) ? 'disabled ' : '') + 'title="Показать, что будет при сбое: старые события останутся на часах">Симулировать ошибку</button>');
+    p.push('</div>');
+    p.push('<p class="sync-hint">Только Яндекс → часы. Кнопка «Обновить» работает и на паузе.</p>');
+    p.push('</div>');
+
+    if (acc.error) {
+      p.push('<section class="sync-error" id="syncError" tabindex="-1" role="alert" aria-labelledby="syncErrorTitle">');
+      p.push('<span class="sync-error-mark" aria-hidden="true">!</span>');
+      p.push('<div class="sync-error-copy"><strong id="syncErrorTitle">Имитация сбоя: Яндекс не ответил</strong><p>Новые данные не получены. Старые события сохранены без изменений — ' + esc(eventWord(countAccountEvents(acc))) + '. Круг не изменился. Последнее успешное обновление: ' + esc(lastLabel) + '.</p></div>');
+      p.push('<button type="button" class="btn btn-retry" data-role="retry" data-focus-key="retry" ' + (busy ? 'disabled ' : '') + '>' + (busy ? 'Повторяю…' : 'Повторить') + '</button>');
+      p.push('</section>');
+    }
+
+    var connectedCount = acc.calendars.filter(function (cal) { return cal.connected; }).length;
+    p.push('<div class="calendars-head"><h3>Календари</h3><p>Подключено: ' + connectedCount + ' из ' + acc.calendars.length + '</p></div>');
+    p.push('<div class="cal-list">');
+    acc.calendars.forEach(function (cal) { p.push(renderCalendarCard(cal)); });
+    p.push('</div>');
+
+    els.accountPanel.innerHTML = p.join('');
+  }
+
+  // ---------- подсказка события ----------
+
+  function eventGroup(id) {
+    var nodes = els.weekDial.querySelectorAll('.event-mark');
+    for (var i = 0; i < nodes.length; i += 1) {
+      if (nodes[i].getAttribute('data-event-id') === id) return nodes[i];
+    }
+    return null;
+  }
+
+  function positionEventTip(x, y) {
+    if (els.eventTip.hidden) return;
+    var r = els.eventTip.getBoundingClientRect();
+    var pad = 12;
+    var off = 16;
+    var left = x + off;
+    var top = y + off;
+    if (left + r.width > window.innerWidth - pad) left = x - r.width - off;
+    if (left < pad) left = pad;
+    if (top + r.height > window.innerHeight - pad) top = y - r.height - off;
+    if (top < pad) top = pad;
+    els.eventTip.style.left = Math.round(left) + 'px';
+    els.eventTip.style.top = Math.round(top) + 'px';
+  }
+
+  function showEventTip(id, point) {
+    var info = findEvent(id);
+    var g = eventGroup(id);
+    if (!info || !g) return;
+    var active = els.weekDial.querySelectorAll('.event-mark.is-active');
+    for (var i = 0; i < active.length; i += 1) active[i].classList.remove('is-active');
+    g.classList.add('is-active');
+    tip.shown = id;
+    els.tipSwatch.style.background = info.cal.color;
+    els.tipCalendar.textContent = info.cal.name;
+    els.tipTitle.textContent = info.ev.title;
+    els.tipWhen.textContent = formatEventWhen(info.ev);
+    els.tipPlace.textContent = 'Место: ' + info.ev.place;
+    els.tipOwner.textContent = info.acc.name + ' · ' + info.acc.email;
+    els.eventTip.hidden = false;
+    if (point && typeof point.x === 'number' && typeof point.y === 'number') {
+      positionEventTip(point.x, point.y);
+    } else {
+      var rect = g.getBoundingClientRect();
+      positionEventTip(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    }
+  }
+
+  function hideEventTip(clearPinned) {
+    if (clearPinned) tip.pinned = null;
+    tip.hover = null;
+    tip.shown = null;
+    els.eventTip.hidden = true;
+    var active = els.weekDial.querySelectorAll('.event-mark.is-active');
+    for (var i = 0; i < active.length; i += 1) active[i].classList.remove('is-active');
+  }
+
+  function restorePinnedOrHide() {
+    tip.hover = null;
+    if (tip.pinned) {
+      if (tip.shown !== tip.pinned) showEventTip(tip.pinned);
+    } else if (tip.shown !== null) {
+      hideEventTip(false);
+    }
+  }
+
+  function showToast(text) {
+    els.toast.textContent = text;
+    els.toast.classList.add('is-visible');
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { els.toast.classList.remove('is-visible'); }, 3400);
+  }
+
+  // ---------- отрисовка и переключение аккаунтов ----------
+
+  function refreshUI(focusKey) {
+    renderTabs();
+    renderAccountPanel();
+    renderWatch();
+    if (focusKey) {
+      var target = byFocusKey(focusKey);
+      if (target && !target.disabled) {
+        target.focus();
+      } else {
+        var box = document.getElementById('syncBox');
+        if (box) box.focus();
+      }
+    }
+  }
+
+  function setActiveAccount(id, shouldFocus) {
+    if (!getAccount(id)) return;
+    state.activeId = id;
+    hideEventTip(true);
+    renderTabs();
+    renderAccountPanel();
+    if (shouldFocus) {
+      var tab = document.getElementById('account-tab-' + id);
+      if (tab) tab.focus();
+    }
+  }
+
+  function updateNextSyncText() {
+    var acc = getActiveAccount();
+    if (!acc) return;
+    var node = document.getElementById('nextSyncValue');
+    if (node) setText(node, nextSyncLabel(acc, Date.now()));
+  }
+
+  function updateNow() {
+    var now = Date.now();
+    var p = mskParts(now);
+    var ws = startOfWeekMs(now);
+    var key = dayKey(p);
+    if (dialWeekStart !== ws || dialDayKey !== key) {
+      renderWatch();
+      return;
+    }
+    var min = p.dow * 1440 + p.hh * 60 + p.mi + p.ss / 60;
+    setText(document.getElementById('centerClock'), pad2(p.hh) + ':' + pad2(p.mi));
+    if (state.weekdayMode === 'inside') {
+      setText(document.getElementById('centerWeekday'), DAY_SHORT[p.dow]);
+      setText(document.getElementById('centerWeekPct'), 'Прошло ' + dayPercentText(p) + '% суток');
+    } else {
+      setText(document.getElementById('centerWeekday'), DAY_FULL[p.dow].toUpperCase());
+      setText(document.getElementById('centerDate'), p.d + ' ' + MONTH_GEN[p.mo]);
+      setText(document.getElementById('centerWeekPct'), 'прошло ' + Math.floor(min / WEEK * 100) + '% недели');
+    }
+    var nowLayer = document.getElementById('nowLayer');
+    if (nowLayer) nowLayer.setAttribute('transform', 'rotate(' + fmt(min / WEEK * 360) + ')');
+    var arc = document.getElementById('elapsedWeekArc');
+    if (arc) arc.setAttribute('d', arcD(0, min, 100));
+  }
+
+  // ---------- синхронизация (полностью локальная имитация) ----------
+
+  function beginSync(accountId, kind) {
+    var acc = getAccount(accountId);
+    if (!acc || acc.busy) return;
+    if (kind === 'error' && acc.error) return;
+    if (kind === 'retry' && !acc.error) return;
+    acc.busy = true;
+    if (kind !== 'auto') {
+      renderTabs();
+      if (state.activeId === accountId) {
+        renderAccountPanel();
+        var box = document.getElementById('syncBox');
+        if (box) box.focus({ preventScroll: true });
+      }
+    }
+    var delay = kind === 'error' ? 650 : 800;
+    clearTimeout(syncTimers[accountId]);
+    syncTimers[accountId] = window.setTimeout(function () { finishSync(accountId, kind); }, delay);
+  }
+
+  function finishSync(accountId, kind) {
+    var acc = getAccount(accountId);
+    if (!acc) return;
+    acc.busy = false;
+    delete syncTimers[accountId];
+    var now = Date.now();
+    var autoFocusKey = null;
+    if (kind === 'auto' && document.activeElement && els.accountPanel.contains(document.activeElement)) {
+      autoFocusKey = document.activeElement.getAttribute('data-focus-key');
+    }
+
+    if (kind === 'error') {
+      acc.error = { at: now };
+      acc.nextSyncAt = null;
+      renderTabs();
+      if (state.activeId === accountId) {
+        renderAccountPanel();
+        var errorBox = document.getElementById('syncError');
+        if (errorBox) errorBox.focus({ preventScroll: true });
+      }
+      showToast('Имитация ошибки: Яндекс не отвечает. Старые события сохранены.');
+      return;
+    }
+
+    acc.error = null;
+    acc.lastSyncAt = now;
+    acc.nextSyncAt = acc.paused ? null : now + acc.intervalMin * 60000;
+
+    if (kind === 'auto') {
+      if (state.activeId === accountId) {
+        renderAccountPanel();
+        if (autoFocusKey) {
+          var same = byFocusKey(autoFocusKey);
+          if (same && !same.disabled) same.focus({ preventScroll: true });
+        }
+      }
+      return;
+    }
+
+    renderTabs();
+    if (state.activeId === accountId) {
+      renderAccountPanel();
+      var refresh = byFocusKey('refresh');
+      if (refresh) refresh.focus({ preventScroll: true });
+    }
+    if (kind === 'retry') showToast('Связь восстановлена. Данные Яндекса снова на часах.');
+    else showToast('Яндекс → часы: данные обновлены.');
+  }
+
+  function tick() {
+    updateNow();
+    updateNextSyncText();
+    var now = Date.now();
+    for (var i = 0; i < state.accounts.length; i += 1) {
+      var acc = state.accounts[i];
+      if (!acc.busy && !acc.paused && !acc.error && acc.nextSyncAt && now >= acc.nextSyncAt) {
+        beginSync(acc.id, 'auto');
+      }
+    }
+  }
+
+  // ---------- обработчики панели аккаунта ----------
+
+  function handlePanelChange(e) {
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    var role = t.getAttribute('data-role');
+    var acc = getActiveAccount();
+    if (!acc) return;
+
+    if (role === 'sync-toggle') {
+      acc.paused = !t.checked;
+      if (acc.paused) acc.nextSyncAt = null;
+      else if (!acc.error) acc.nextSyncAt = Date.now() + acc.intervalMin * 60000;
+      refreshUI('sync-toggle');
+      if (acc.paused) showToast('Автосинхронизация приостановлена. События на часах сохранены.');
+      else if (acc.error) showToast('Автосинхронизация включена. Восстановите связь кнопкой «Повторить».');
+      else showToast('Автосинхронизация включена.');
+      return;
+    }
+
+    if (role === 'sync-interval') {
+      var v = parseInt(t.value, 10);
+      if (INTERVALS.indexOf(v) === -1) return;
+      acc.intervalMin = v;
+      if (!acc.paused && !acc.error) acc.nextSyncAt = Date.now() + v * 60000;
+      refreshUI('sync-interval');
+      return;
+    }
+
+    if (role === 'connected' || role === 'visible') {
+      var cal = findCalendar(acc, t.getAttribute('data-cal'));
+      if (!cal) return;
+      if (role === 'connected') {
+        cal.connected = t.checked;
+        if (cal.connected) {
+          showToast(cal.visible
+            ? 'Календарь «' + cal.name + '» подключён. Кольцо появилось на часах.'
+            : 'Календарь «' + cal.name + '» подключён. Пока скрыт — включите «Показывать».');
+        } else {
+          showToast('Календарь «' + cal.name + '» отключён. Кольцо убрано с часов.');
+        }
+      } else {
+        cal.visible = t.checked;
+        showToast(cal.visible ? 'Календарь «' + cal.name + '» показан на часах.' : 'Календарь «' + cal.name + '» скрыт с часов.');
+      }
+      refreshUI(role + '-' + cal.id);
+    }
+  }
+
+  function handlePanelInput(e) {
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    var role = t.getAttribute('data-role');
+    if (role !== 'thickness' && role !== 'color') return;
+    var acc = getActiveAccount();
+    if (!acc) return;
+    var cal = findCalendar(acc, t.getAttribute('data-cal'));
+    if (!cal) return;
+
+    if (role === 'thickness') {
+      var v = parseInt(t.value, 10);
+      if (isNaN(v)) return;
+      v = Math.max(1, Math.min(8, v));
+      cal.thickness = v;
+      var out = t.parentNode.querySelector('output');
+      if (out) out.textContent = String(v);
+      t.setAttribute('aria-valuetext', v + ' из 8');
+      renderWatch();
+    } else {
+      if (!isHex(t.value)) return;
+      cal.color = t.value.toLowerCase();
+      var card = t.closest('.calendar-card');
+      if (card) {
+        card.style.setProperty('--cal-color', cal.color);
+        var swatch = card.querySelector('.cal-swatch');
+        if (swatch) swatch.style.background = cal.color;
+      }
+      renderWatch();
+    }
+  }
+
+  function gapValueText(v) { return v + ' ' + plural(v, 'пиксель', 'пикселя', 'пикселей'); }
+
+  function handleGapInput(e) {
+    var v = parseInt(e.target.value, 10);
+    if (isNaN(v)) return;
+    v = Math.max(GAP_MIN, Math.min(GAP_MAX, v));
+    state.gap = v;
+    els.gapRange.value = String(v);
+    els.gapOut.textContent = String(v);
+    els.gapRange.setAttribute('aria-valuetext', gapValueText(v));
+    renderWatch();
+  }
+
+  function handleWeekdayPlacement(e) {
+    var t = e.target;
+    if (!t || t.name !== 'weekdayPlacement' || !t.checked) return;
+    if (t.value !== 'inside' && t.value !== 'outside') return;
+    state.weekdayMode = t.value;
+    renderWatch();
+  }
+
+  function handlePanelClick(e) {
+    var t = e.target;
+    var btn = t && t.closest ? t.closest('button[data-role]') : null;
+    if (!btn) return;
+    var role = btn.getAttribute('data-role');
+    if (role === 'refresh') beginSync(state.activeId, 'manual');
+    else if (role === 'retry') beginSync(state.activeId, 'retry');
+    else if (role === 'simulate-error') beginSync(state.activeId, 'error');
+  }
+
+  function handleTabsClick(e) {
+    var btn = e.target.closest ? e.target.closest('[data-role="account-tab"]') : null;
+    if (!btn) return;
+    setActiveAccount(btn.getAttribute('data-account-id'), true);
+  }
+
+  function handleTabsKeydown(e) {
+    var tabs = els.accountTabs.querySelectorAll('[role="tab"]');
+    if (!tabs.length) return;
+    var index = state.accounts.findIndex(function (a) { return a.id === state.activeId; });
+    var next = index;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (index + 1) % state.accounts.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (index - 1 + state.accounts.length) % state.accounts.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = state.accounts.length - 1;
+    else return;
+    e.preventDefault();
+    setActiveAccount(state.accounts[next].id, true);
+  }
+
+  // ---------- демо-диалог добавления аккаунта ----------
+
+  function renderDemoOptions() {
+    var used = {};
+    state.accounts.forEach(function (acc) { used[acc.demoId] = true; });
+    var available = DEMO.filter(function (bp) { return !used[bp.id]; });
+    var stillThere = available.some(function (bp) { return bp.id === state.addSelected; });
+    if (!state.addSelected || !stillThere) state.addSelected = available.length ? available[0].id : null;
+
+    els.demoList.innerHTML = available.map(function (bp) {
+      return '<label class="demo-option">' +
+        '<input type="radio" class="demo-radio" name="demoProfile" value="' + bp.id + '"' + (state.addSelected === bp.id ? ' checked' : '') + '>' +
+        '<span class="avatar" style="--avatar:' + esc(bp.tone) + '" aria-hidden="true">' + esc(bp.initials) + '</span>' +
+        '<span class="demo-option-copy"><strong>' + esc(bp.name) + '</strong><small>' + esc(bp.email) + ' · ' +
+        bp.calendars.length + ' ' + plural(bp.calendars.length, 'календарь', 'календаря', 'календарей') + '</small></span>' +
+        '</label>';
+    }).join('');
+    els.demoList.hidden = available.length === 0;
+    els.demoEmpty.hidden = available.length !== 0;
+    els.addSubmit.disabled = !state.addSelected;
+  }
+
+  function openAddDialog() {
+    state.addSelected = null;
+    renderDemoOptions();
+    if (typeof els.addDialog.showModal === 'function') {
+      if (!els.addDialog.open) els.addDialog.showModal();
+    } else {
+      els.addDialog.setAttribute('open', '');
+    }
+    var first = els.demoList.querySelector('.demo-radio');
+    if (first) first.focus();
+    else els.addClose.focus();
+  }
+
+  function closeAddDialog() {
+    if (typeof els.addDialog.close === 'function') {
+      if (els.addDialog.open) els.addDialog.close();
+    } else {
+      els.addDialog.removeAttribute('open');
+    }
+  }
+
+  function addSelectedDemo() {
+    var bp = null;
+    for (var i = 0; i < DEMO.length; i += 1) {
+      if (DEMO[i].id === state.addSelected) { bp = DEMO[i]; break; }
+    }
+    if (!bp) return;
+    if (state.accounts.some(function (acc) { return acc.demoId === bp.id; })) return;
+
+    var now = Date.now();
+    var acc = buildAccount(bp, now, state.accounts.length);
+    acc.lastSyncAt = now;
+    acc.nextSyncAt = now + acc.intervalMin * 60000;
+    state.accounts.push(acc);
+    state.activeId = acc.id;
+    state.addSelected = null;
+    closeAddDialog();
+    refreshUI();
+    showToast('Демо-подключение выполнено: ' + bp.name + '. Календари добавлены.');
+  }
+
+  // ---------- события недельного круга ----------
+
+  els.weekDial.addEventListener('pointermove', function (e) {
+    var g = e.target && e.target.closest ? e.target.closest('.event-mark') : null;
+    if (g) {
+      var id = g.getAttribute('data-event-id');
+      tip.hover = id;
+      if (tip.shown !== id) showEventTip(id, { x: e.clientX, y: e.clientY });
+      else positionEventTip(e.clientX, e.clientY);
+    } else {
+      tip.hover = null;
+      if (tip.pinned) {
+        if (tip.shown !== tip.pinned) showEventTip(tip.pinned);
+      } else {
+        hideEventTip(false);
+      }
+    }
+  });
+
+  els.weekDial.addEventListener('pointerleave', function () {
+    restorePinnedOrHide();
+  });
+
+  els.weekDial.addEventListener('click', function (e) {
+    var g = e.target && e.target.closest ? e.target.closest('.event-mark') : null;
+    if (!g) return;
+    var id = g.getAttribute('data-event-id');
+    tip.pinned = tip.pinned === id ? null : id;
+    tip.hover = id;
+    showEventTip(id, { x: e.clientX, y: e.clientY });
+  });
+
+  els.weekDial.addEventListener('focusin', function (e) {
+    var g = e.target && e.target.closest ? e.target.closest('.event-mark') : null;
+    if (!g) return;
+    var id = g.getAttribute('data-event-id');
+    if (tip.shown !== id) showEventTip(id);
+  });
+
+  els.weekDial.addEventListener('focusout', function () {
+    window.setTimeout(function () {
+      var active = document.activeElement;
+      if (active && active.closest && active.closest('.event-mark')) return;
+      if (tip.hover) return;
+      if (tip.pinned) showEventTip(tip.pinned);
+      else hideEventTip(false);
+    }, 0);
+  });
+
+  els.weekDial.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var g = e.target && e.target.closest ? e.target.closest('.event-mark') : null;
+    if (!g) return;
+    e.preventDefault();
+    var id = g.getAttribute('data-event-id');
+    tip.pinned = tip.pinned === id ? null : id;
+    showEventTip(id);
+  });
+
+  document.addEventListener('pointerdown', function (e) {
+    if (e.target && e.target.closest && e.target.closest('.event-mark')) return;
+    if (tip.shown !== null || tip.pinned !== null) hideEventTip(true);
+  });
+
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && tip.shown !== null && !els.addDialog.open) hideEventTip(true);
+  });
+
+  window.addEventListener('scroll', function () {
+    if (!els.eventTip.hidden) hideEventTip(true);
+  }, true);
+
+  window.addEventListener('resize', function () {
+    if (!els.eventTip.hidden) hideEventTip(true);
+  });
+
+  // ---------- обработчики интерфейса ----------
+
+  els.openAddDialog.addEventListener('click', openAddDialog);
+  els.addClose.addEventListener('click', closeAddDialog);
+  els.addCancel.addEventListener('click', closeAddDialog);
+  els.addDialog.addEventListener('click', function (e) {
+    if (e.target === els.addDialog) closeAddDialog();
+  });
+  els.addForm.addEventListener('submit', function (e) {
+    e.preventDefault();
+    addSelectedDemo();
+  });
+  els.demoList.addEventListener('change', function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains('demo-radio')) {
+      state.addSelected = e.target.value;
+      els.addSubmit.disabled = false;
+    }
+  });
+
+  els.accountTabs.addEventListener('click', handleTabsClick);
+  els.accountTabs.addEventListener('keydown', handleTabsKeydown);
+  els.accountPanel.addEventListener('change', handlePanelChange);
+  els.accountPanel.addEventListener('input', handlePanelInput);
+  els.accountPanel.addEventListener('click', handlePanelClick);
+  els.gapRange.addEventListener('input', handleGapInput);
+  els.weekdayPlacement.addEventListener('change', handleWeekdayPlacement);
+
+  // ---------- запуск ----------
+
+  initState();
+  els.gapRange.value = String(state.gap);
+  els.gapOut.textContent = String(state.gap);
+  els.gapRange.setAttribute('aria-valuetext', gapValueText(state.gap));
+  renderTabs();
+  renderAccountPanel();
+  renderWatch();
+  window.setInterval(tick, 1000);
+
+})();
+
+  </script>
+</body>
+</html>

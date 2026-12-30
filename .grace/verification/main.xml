@@ -1,0 +1,33 @@
+<GraceVerificationDocument graceVersion="4.0">
+  <VD-MAIN>
+    <V-M-WEEK>
+      <Priority>high</Priority>
+      <TestFiles><File>tests/week.rs</File></TestFiles>
+      <Command>cargo test --locked --test week</Command>
+      <Scenario>Все 10 080 минут, переход недели, календарная дата и границы [Пт 20:00, Пн 08:00).</Scenario>
+    </V-M-WEEK>
+    <V-M-PAPER>
+      <Priority>high</Priority>
+      <TestFiles><File>tests/paper.rs</File><File>tests/rings.rs</File><File>tests/paper130.rs</File></TestFiles>
+      <Command>cargo test --locked --test paper --test rings --test paper130</Command>
+      <Scenario>При базе 640, толщине 4 и зазоре 2 проверить стороны 640/648/660/780 для 0/1/2/12 непустых полос. Снаружи добавить 128. Проверить попадания вне зазоров, стрелку и прозрачность. Команда выше создаёт target/acceptance/paper131-*.png для сравнения обоих видов.</Scenario>
+      <Scenario>168 позиций, разрыв стрелки, различимые выходные и текущий день, отсутствие демо по умолчанию, 400 логических пикселей и разные DPI.</Scenario>
+    </V-M-PAPER>
+    <V-M-WINDOW>
+      <Priority>high</Priority>
+      <TestFiles><File>src/main.rs</File><File>src/rings_dialog.rs</File><File>src/calendar_dialog/tests.rs</File></TestFiles>
+      <Command>cargo test --locked --bin w-clock</Command>
+      <Scenario>Без браузера: ПКМ → Красная дуга недели. Проверить отметку, основной вид, миниатюру, перезапуск, ошибку записи без смены флага. ПКМ → Расписания. Добавить, заменить, отклонить ошибку, переставить, менять цвет, ширину, видимость и отсчёт. Замерять центр при 0→12→0. Отмена и закрытие откатывают; Применить и перезапуск сохраняют даже пустой набор.</Scenario>
+      <Scenario>Вручную: значок на панели задач, Alt+Tab, сворачивание и восстановление. При наведении штатная миниатюра показывает полный циферблат без прямоугольной подложки и дублирования времени. Проверить первое и повторное наведение, в том числе при свёрнутом окне и после смены минуты. Задержать указатель на кнопке часов: проверить отдельный живой циферблат 400×400 логических пикселей без перехвата фокуса, в том числе при верхней панели. Увести указатель на соседнюю кнопку: большой циферблат исчезает.</Scenario>
+      <Scenario>Флаг --demo, обновление после задержки и пробуждения, ограничение диаметра, перевод RGBA в BGRA.</Scenario>
+      <Scenario>Вручную: прозрачность, смена минуты и часового пояса, сон, перетаскивание, колесо и выход через меню. Снимки окна — target/acceptance/c-paper-clock/window/.</Scenario>
+      <Scenario>На фикстурах проверить принятый кадр, скрытие при сбое, изоляцию демо, сохранение и отмену оформления. Вручную в отдельном профиле Windows: ПКМ → Календари → Подключить Яндекс, маска пароля без отправки, Tab/Esc, прокрутка, смена DPI. При наличии тестовых встреч проверить подсказку с семью совпадениями, уход мыши, миниатюру и восстановление после сна. Живое подключение и серверный expand не покрыты фикстурами.</Scenario>
+    </V-M-WINDOW>
+    <V-M-SCHEDULE>
+      <Priority>high</Priority>
+      <TestFiles><File>tests/schedule.rs</File><File>tests/storage.rs</File><File>src/storage.rs</File></TestFiles>
+      <Command>cargo test --locked --lib --test schedule --test storage</Command>
+      <Scenario>Сверить с node --test schedule/test.cjs: DeepSeek 133 часа, 25.12.2026 13:00 МСК осталось 63 часа. Проверить исключения, покрытие, смену года, повторы и пропуски местных минут, повреждение файлов, сбои замены и восстановление из резерва. Настройка дуги по умолчанию включена, сохраняется независимо от черновика и защищена от конфликтующих записей.</Scenario>
+    </V-M-SCHEDULE>
+  </VD-MAIN>
+</GraceVerificationDocument>

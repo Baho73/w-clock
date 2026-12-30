@@ -1,0 +1,188 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://w-clock.local/schedule/schema.json",
+  "title": "W-Clock schedule v1",
+  "description": "Структура одного расписания W-Clock. JSON Schema проверяет форму и типы; семантику (реальные календарные даты, начало интервала < конца, сортировка и непересечение интервалов, from <= to, непересечение периодов исключений, вхождение дат календаря в годы покрытия) дополнительно проверяет Engine.validate(obj) и бросает исключение.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "version",
+    "name",
+    "color",
+    "enabled",
+    "countdown",
+    "timeZone",
+    "calendar",
+    "week",
+    "holiday",
+    "workday",
+    "exceptions"
+  ],
+  "properties": {
+    "type": {
+      "const": "w-clock.schedule"
+    },
+    "version": {
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Название расписания; не должно состоять только из пробелов (проверяет Engine.validate)."
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "Цвет #RRGGBB."
+    },
+    "enabled": {
+      "type": "boolean",
+      "description": "Настройка часов; на расчёт Engine не влияет."
+    },
+    "countdown": {
+      "type": "boolean"
+    },
+    "timeZone": {
+      "enum": [
+        "UTC",
+        "Europe/Moscow",
+        "Asia/Shanghai"
+      ],
+      "description": "Все даты правил трактуются в этой зоне; смещения для прототипа фиксированы: +0, +180, +480 минут."
+    },
+    "calendar": {
+      "$ref": "#/$defs/calendar"
+    },
+    "week": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "description": "Ровно 7 дней с понедельника по воскресенье; интервалы каждого дня — минуты [начало, конец) локального дня расписания.",
+      "items": {
+        "$ref": "#/$defs/intervals"
+      }
+    },
+    "holiday": {
+      "$ref": "#/$defs/intervals",
+      "description": "Интервалы для дат из calendar.holidays."
+    },
+    "workday": {
+      "$ref": "#/$defs/intervals",
+      "description": "Интервалы для дат из calendar.workdays, если calendar.useWorkdays=true."
+    },
+    "exceptions": {
+      "type": "array",
+      "description": "Исключения по датам, границы from и to включительно; периоды не должны пересекаться.",
+      "items": {
+        "$ref": "#/$defs/exception"
+      }
+    }
+  },
+  "$defs": {
+    "minute": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1440
+    },
+    "interval": {
+      "type": "array",
+      "prefixItems": [
+        {
+          "$ref": "#/$defs/minute"
+        },
+        {
+          "$ref": "#/$defs/minute"
+        }
+      ],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "[начало, конец), целые минуты 0..1440, начало < конец. Engine.validate проверяет это, а также сортировку и непересечение."
+    },
+    "intervals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/interval"
+      },
+      "description": "Отсортированы по возрастанию начала, без пересечений; смежные ([a,b],[b,c]) и зазоры допустимы. Сортировку и пересечения проверяет Engine.validate."
+    },
+    "year": {
+      "type": "integer",
+      "minimum": 2020,
+      "maximum": 2099
+    },
+    "date": {
+      "type": "string",
+      "format": "date",
+      "pattern": "^(?:202[0-9]|20[3-9][0-9])-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])$",
+      "description": "Реальная календарная дата ISO YYYY-MM-DD в диапазоне 2020–2099; 29 февраля только високосного года и т.п. проверяет Engine.validate."
+    },
+    "calendar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "country",
+        "years",
+        "holidays",
+        "workdays",
+        "useWorkdays"
+      ],
+      "properties": {
+        "country": {
+          "enum": [
+            "CN",
+            "RU",
+            "NONE"
+          ]
+        },
+        "years": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/year"
+          },
+          "description": "Годы, покрытые данными календаря (holidays/workdays). Запрос даты вне этих лет возвращает предупреждение. Для country NONE с пустым years предупреждение о покрытии не выдаётся: календарь не выбран. Даты holidays/workdays обязаны входить в перечисленные годы (Engine.validate)."
+        },
+        "holidays": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/date"
+          }
+        },
+        "workdays": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/date"
+          },
+          "description": "Перенесённые рабочие даты; применяются только при useWorkdays=true и после проверки праздника."
+        },
+        "useWorkdays": {
+          "type": "boolean"
+        }
+      }
+    },
+    "exception": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "intervals"
+      ],
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/date"
+        },
+        "to": {
+          "$ref": "#/$defs/date"
+        },
+        "intervals": {
+          "$ref": "#/$defs/intervals"
+        }
+      }
+    }
+  }
+}

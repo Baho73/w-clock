@@ -1,0 +1,13 @@
+<GraceGraphDocument graceVersion="4.0">
+  <GD-CALENDAR>
+    <M-CALENDAR>
+      <Summary>Отдельная библиотека чтения Яндекс CalDAV: HTTPS, поиск коллекций, раскрытые встречи локальной недели и полные снимки в памяти по профилю и календарю. Проверяемый перенос состояния без активных запросов. Без планировщика, диска и интерфейса часов.</Summary>
+      <Path>calendar/src/lib.rs</Path>
+    </M-CALENDAR>
+    <M-CALENDAR-SYNC>
+      <Summary>Календари Windows: отдельное хранилище DPAPI, фоновое обновление по аккаунтам, проверка местной недели, публикация снимков и настроек. Проекция встреч в полосы Paper и индекс подсказок без изменения расписаний.</Summary>
+      <Path>src/calendar_sync.rs</Path>
+      <Links><M-CALENDAR /><M-WEEK /><M-SCHEDULE /><M-PAPER /></Links>
+    </M-CALENDAR-SYNC>
+  </GD-CALENDAR>
+</GraceGraphDocument>

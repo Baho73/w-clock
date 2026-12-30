@@ -1,0 +1,51 @@
+[package]
+name = "w-clock"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Autonomous weekly clock: Paper skin for Windows"
+
+[lib]
+name = "w_clock"
+path = "src/lib.rs"
+
+[[bin]]
+name = "w-clock"
+path = "src/main.rs"
+
+[dependencies]
+fontdue = "0.9.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tiny-skia = "0.12.0"
+# The isolated read-only Yandex CalDAV core, linked by path from this checkout.
+w-clock-calendar = { path = "calendar" }
+# Calendar collection hrefs are part of the public calendar API.
+url = "2.5"
+# Same locked pair the calendar library uses for real UTC week boundaries.
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
+chrono-tz = "0.10.4"
+
+[target.'cfg(windows)'.dependencies]
+# Layered window, per-monitor DPI, GDI/DIBSection, power resume, local time,
+# popup menu, keyboard and mouse messages, file dialogs and atomic file replace.
+# All are pure windows-sys bindings.
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+png = "0.18.1"

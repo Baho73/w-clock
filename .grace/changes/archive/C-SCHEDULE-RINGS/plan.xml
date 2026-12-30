@@ -1,0 +1,116 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-SCHEDULE-RINGS>
+    <IntentSummary>Последовательное расширение принятой базы «Бумага». Не запускать параллельно с C-PAPER-CLOCK. Геометрия отделена от правил и локального хранения. Реализация и тесты — Flash, архитектура и контроль — ведущий.</IntentSummary>
+    <BaselineAssertions>
+      <MustExist>
+      <Value>Cargo.toml</Value>
+      <Value>Cargo.lock</Value>
+      <Value>src/lib.rs</Value>
+      <Value>src/paper.rs</Value>
+      <Value>src/main.rs</Value>
+      <Value>tests/paper.rs</Value>
+      <Value>M-WEEK</Value>
+      <Value>M-PAPER</Value>
+      <Value>M-WINDOW</Value>
+      <Value>schedule/schema.json</Value>
+      <Value>schedule/deepseek.schedule.json</Value>
+      <Value>schedule/test.cjs</Value>
+      </MustExist>
+      <MustNotExist>
+      <Value>src/schedule.rs</Value>
+      <Value>src/storage.rs</Value>
+      <Value>src/rings_dialog.rs</Value>
+      <Value>tests/schedule.rs</Value>
+      <Value>tests/storage.rs</Value>
+      <Value>tests/rings.rs</Value>
+      <Value>M-SCHEDULE</Value>
+      <Value>V-M-SCHEDULE</Value>
+      </MustNotExist>
+    </BaselineAssertions>
+    <TargetAssertions>
+      <MustExist>
+      <Value>src/schedule.rs</Value>
+      <Value>src/storage.rs</Value>
+      <Value>src/rings_dialog.rs</Value>
+      <Value>tests/schedule.rs</Value>
+      <Value>tests/storage.rs</Value>
+      <Value>tests/rings.rs</Value>
+      <Value>M-SCHEDULE</Value>
+      <Value>V-M-SCHEDULE</Value>
+      <Value>target/acceptance/c-schedule-rings/640-12.png</Value>
+      </MustExist>
+      <MustVerify><Module>M-WEEK</Module></MustVerify>
+      <MustVerify><Module>M-PAPER</Module></MustVerify>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify>
+      <MustVerify><Module>M-SCHEDULE</Module></MustVerify>
+      <MustOwn><Owner>GD-MAIN</Owner><Anchor>M-SCHEDULE</Anchor></MustOwn>
+      <MustOwn><Owner>VD-MAIN</Owner><Anchor>V-M-SCHEDULE</Anchor></MustOwn>
+      <MustLink><From>M-PAPER</From><To>M-SCHEDULE</To></MustLink>
+      <MustLink><From>M-WINDOW</From><To>M-SCHEDULE</To></MustLink>
+      <MustPassCommand>
+      <Command>node --test schedule/test.cjs</Command>
+      <Command>cargo test --locked</Command>
+      <Command>cargo build --locked --release</Command>
+      </MustPassCommand>
+    </TargetAssertions>
+    <DurableScope>
+      <GraphAnchors><M-PAPER /><M-WINDOW /><M-SCHEDULE /></GraphAnchors>
+      <VerificationAnchors><V-M-PAPER /><V-M-WINDOW /><V-M-SCHEDULE /></VerificationAnchors>
+      <GraphDocuments><GD-MAIN /></GraphDocuments>
+      <VerificationDocuments><VD-MAIN /></VerificationDocuments>
+    </DurableScope>
+    <ObservedWriteScope>
+      <File>Cargo.toml</File>
+      <File>Cargo.lock</File>
+      <File>src/lib.rs</File>
+      <File>src/paper.rs</File>
+      <File>src/main.rs</File>
+      <File>tests/paper.rs</File>
+      <File>src/schedule.rs</File>
+      <File>src/storage.rs</File>
+      <File>src/rings_dialog.rs</File>
+      <File>tests/schedule.rs</File>
+      <File>tests/storage.rs</File>
+      <File>tests/rings.rs</File>
+      <Glob>target/acceptance/c-schedule-rings/**</Glob>
+    </ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Контракт v1 и модель списка</Title>
+        <DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>После завершения и архивации C-PAPER-CLOCK повторить проверки базы. Добавить serde/serde_json, необходимые Windows API, зафиксировать Cargo.lock. Разбор до 1 МиБ без лишних полей, проверка дат, интервалов и исключений. Встроить экспорт DeepSeek. Разделить правила и локальный вид; произвольный список, пустое состояние, видимость, порядок и единственный отсчёт.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --test schedule</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Расчёт дуг и границ</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>AC-01,05: общая проекция недели для всех колец, правила в зоне файла, исключение → праздник → разрешённый перенос → неделя. Предупреждение вне покрытия. Проверить 133 ч, 63 ч, швы года и недели, пропуски и повторы DST, реальные длительности, отсутствие следующей смены.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --test schedule</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Хранилище пользователя</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>AC-04: копии в LocalAppData, шаблон только при первом старте. Запись во временный файл и атомарная замена. Тесты в изолированном каталоге: пустой набор, перезапуск, повреждение, отказ записи без потери предыдущей версии.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --test storage</Command></Verification>
+      </T-003>
+      <T-004>
+        <Title>Геометрия и отрисовка</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>AC-03: по готовым сегментам рисовать наружу без сжатия. Верхний видимый снаружи, зазор 4 при D=640. Проверить толщины 1–8, неизменность базового диска и центра, скрытие и порядок. Снимки 0/1/5/12 при 400 и 640. Проверять арифметику размеров и обрабатывать нехватку памяти без потери набора.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --test rings</Command></Verification>
+      </T-004>
+      <T-005>
+        <Title>Диалог Windows и окно часов</Title>
+        <DependsOn>T-002, T-003, T-004</DependsOn>
+        <AcceptanceCriteria><Criterion>AC-01–05: ПКМ → Расписания, импорт/замена с сохранением оформления, удалить, скрыть, вверх/вниз, цвет, толщина, отсчёт. Предпросмотр черновика; применить, отменить, закрыть, сообщить об ошибке. Размер окна от центра; предел масштаба только для базового диска. Обновлять по времени, смене пояса и пробуждению. Изолировать --demo. Проверить миниатюры и масштаб.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock</Command></Verification>
+      </T-005>
+      <T-006>
+        <Title>Сверка и приёмка Windows</Title>
+        <DependsOn>T-005</DependsOn>
+        <AcceptanceCriteria><Criterion>Сравнить с редактором, проверить без браузера, с перезапуском, ошибкой импорта и отменой. Замерить центр экрана на каждом шаге 0→12→0. Ведущий обновляет граф и проверки, сверяет снимки и результаты. Внешние target и final; архивировать только с разрешения.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command>      <Command>cargo build --locked --release</Command></Verification>
+      </T-006>
+    </ImplementationPlan>
+  </C-SCHEDULE-RINGS>
+</GraceChangePlan>

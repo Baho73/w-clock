@@ -1,0 +1,10 @@
+<GraceTechnology graceVersion="4.0">
+  <Language>Rust</Language>
+  <Runtime>Нативное приложение без встроенного браузера</Runtime>
+  <Framework>Кандидаты: winit, tiny-skia, resvg. Проверить прозрачность и масштаб на обеих ОС до фиксации.</Framework>
+  <TestingStack>cargo test; контрольные моменты, импорт и ручная проверка окна на каждой ОС</TestingStack>
+  <Observability>Локальные ошибки с именем поля, без содержимого календаря и ключей.</Observability>
+  <OperationalConstraints>
+    <Constraint>Prefer existing project libraries and established repository patterns.</Constraint>
+  </OperationalConstraints>
+</GraceTechnology>

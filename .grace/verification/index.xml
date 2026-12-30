@@ -1,0 +1,17 @@
+<GraceVerificationIndex graceVersion="4.0">
+  <VerificationDocuments>
+    <VD-MAIN>
+      <Path>verification/main.xml</Path>
+      <Owns>
+        <V-M-WEEK />
+        <V-M-PAPER />
+        <V-M-WINDOW />
+        <V-M-SCHEDULE />
+      </Owns>
+    </VD-MAIN>
+    <VD-CALENDAR>
+      <Path>verification/calendar.xml</Path>
+      <Owns><V-M-CALENDAR /><V-M-CALENDAR-SYNC /></Owns>
+    </VD-CALENDAR>
+  </VerificationDocuments>
+</GraceVerificationIndex>
