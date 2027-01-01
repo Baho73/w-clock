@@ -185,6 +185,7 @@ fn view(zone: CalendarZone, profiles: Vec<ProfileView>) -> CalendarView {
         styles: Vec::new(),
         appearance_receipt: None,
         profiles,
+        google_accounts: Vec::new(),
         notice: None,
     }
 }
@@ -428,19 +429,19 @@ fn all_matches_keep_start_then_title_order_and_scroll_reaches_every_one() {
     assert_eq!(scroll, 2);
     assert_eq!(seen, (0..8).collect::<BTreeSet<_>>());
     assert!(tooltip.text(0).contains("1–6 из 8"));
-    assert!(tooltip.text(0).contains("6. E"));
-    assert!(!tooltip.text(0).contains("7. F"));
+    assert!(tooltip.text(0).contains("6. ПН, 28.12.2026 · 10:00–11:00\r\nE\r\n"));
+    assert!(!tooltip.text(0).contains("\r\nF\r\n"));
     assert!(tooltip.text(2).contains("3–8 из 8"));
     for title in ["Early", "A", "B", "C", "D", "E", "F", "G"] {
         assert!(
-            (0..=2).any(|scroll| tooltip.text(scroll).contains(&format!(". {title}\r\n"))),
+            (0..=2).any(|scroll| tooltip.text(scroll).contains(&format!("\r\n{title}\r\n"))),
             "{title} is not on any page"
         );
     }
     // The real title and time appear on the corresponding page, with a count.
     assert!(tooltip.text(0).contains("Встречи на это время · 8"));
-    assert!(tooltip.text(0).contains("fixture calendar · ПН 09:00–11:00"));
-    assert!(tooltip.text(0).contains("ПН 10:00–11:00"));
+    assert!(tooltip.text(0).contains("1. ПН, 28.12.2026 · 09:00–11:00\r\nEarly\r\nfixture calendar · UTC+00:00"));
+    assert!(tooltip.text(0).contains("2. ПН, 28.12.2026 · 10:00–11:00\r\nA\r\n"));
 }
 
 // ---- countdown boundaries ---------------------------------------------
@@ -735,7 +736,15 @@ fn fall_back_lists_both_copies_with_distinct_offsets_and_own_countdowns() {
     );
     assert!(tooltip.text(0).contains("UTC-05:00, UTC-04:00"));
     assert!(tooltip.text(0).contains("UTC-04:00"));
-    assert_eq!(tooltip.matches[0].when, "ВС 01:30–02:00");
+    assert_eq!(tooltip.matches[0].when, "ВС, 01.11.2026 · 01:30–02:00");
+    // DST fall-back: every repeated-hour match uses the Sunday dial date;
+    // the full-span match keeps its 01:00–02:00 dial range.
+    let whens: Vec<&str> = tooltip.matches.iter().map(|item| item.when.as_str()).collect();
+    assert_eq!(whens, vec![
+        "ВС, 01.11.2026 · 01:30–02:00",
+        "ВС, 01.11.2026 · 01:00–02:00",
+        "ВС, 01.11.2026 · 01:30–02:00",
+    ]);
     // 05:50Z: both 01:30 copies are still ahead or active and the offsets stay
     // distinct; a repeated-hour copy gets its own countdown, never a shared one.
     let early = build(5, 50);
@@ -783,7 +792,7 @@ fn date_tooltip_uses_calendar_dates_and_date_boundaries_without_utc_shift() {
     let before = build(6 * 86_400 - 60);
     let item = &before.matches[0];
     assert_eq!(item.title, "Date Sunday");
-    assert_eq!(item.when, "весь день · ВС 01.11");
+    assert_eq!(item.when, "ВС, 01.11.2026 · весь день");
     assert_eq!(item.offset, None, "DATE has no repeated-hour offset");
     assert_eq!(
         item.countdown,
@@ -835,8 +844,8 @@ fn parsed_date_and_floating_events_use_dates_and_the_week_zone_for_tooltips() {
     assert_eq!(titles, ["Date local", "Floating local"]);
     let date = &tooltip.matches[0];
     let floating = &tooltip.matches[1];
-    assert_eq!(date.when, "весь день · СР 28.10");
-    assert_eq!(floating.when, "СР 09:30–10:00");
+    assert_eq!(date.when, "СР, 28.10.2026 · весь день");
+    assert_eq!(floating.when, "СР, 28.10.2026 · 09:30–10:00");
     assert_eq!(floating.offset.as_deref(), Some("UTC-04:00"));
     assert_eq!(date.offset, None);
     // Both instances are current or upcoming at 13:00Z and therefore count down.
@@ -915,4 +924,164 @@ fn rights_loss_forbidden_disconnect_and_week_change_leave_no_tooltip_for_the_lay
     let next = project_view(&next_view, 0, plain_style).unwrap();
     assert!(next.layers.is_empty());
     assert!(build_tooltip_for_layer_id(&next, &bob_layer_id, dial, now_value).is_none());
+}
+
+// ---- C-TOOLTIP-DATE-HEADER: dated first line of every block -------------
+
+#[test]
+fn tooltip_block_starts_with_full_dated_time_before_title_calendar_and_countdown() {
+    let zone = utc_week();
+    let event = timed(
+        "tyre",
+        "Тир",
+        at(2027, 1, 2, 18, 0, 0),
+        at(2027, 1, 2, 23, 0, 0),
+    );
+    let fixture = single_view(
+        zone,
+        "alice@example.test",
+        vec![visible_collection(href("dated"), vec![event])],
+    );
+    let projected = project_view(&fixture, 0, plain_style).unwrap();
+    assert_eq!(projected.week_monday, naive(2026, 12, 28));
+    // Saturday 2 January 2027, 18:00 UTC (this zone is UTC).
+    let dial = 5 * 86_400 + 18 * 3600;
+    let tooltip = build_tooltip(
+        &projected,
+        0,
+        dial + 60,
+        now(second_of(at(2027, 1, 2, 18, 30, 0)), dial + 60),
+    )
+    .unwrap();
+    assert_eq!(tooltip.matches[0].when, "СБ, 02.01.2027 · 18:00–23:00");
+    assert_eq!(tooltip.matches[0].title, "Тир");
+
+    let text = tooltip.text(0);
+    assert!(text.starts_with(
+        "Встречи на это время · 1\r\n\r\n1. СБ, 02.01.2027 · 18:00–23:00\r\nТир\r\nfixture calendar · UTC+00:00\r\n"
+    ), "{text}");
+    assert!(text.contains("До конца:"), "countdown is still the last line: {text}");
+    // Date/time precedes the title, which precedes the calendar line.
+    let date_pos = text.find("02.01.2027").unwrap();
+    let title_pos = text.find("Тир").unwrap();
+    let calendar_pos = text.find("fixture calendar").unwrap();
+    assert!(date_pos < title_pos && title_pos < calendar_pos, "{text}");
+    assert!(date_pos < text.find("18:00–23:00").unwrap());
+
+    // The date comes only from projection.week_monday + the dial second, not
+    // from the countdown "now": a completely different now gives the same when.
+    let far_now = build_tooltip(&projected, 0, dial + 60, now(0, dial + 60)).unwrap();
+    assert_eq!(far_now.matches[0].when, tooltip.matches[0].when);
+    let other_now = build_tooltip(
+        &projected,
+        0,
+        dial + 60,
+        now(second_of(at(2030, 6, 1, 0, 0, 0)), dial + 60),
+    )
+    .unwrap();
+    assert_eq!(other_now.matches[0].when, "СБ, 02.01.2027 · 18:00–23:00");
+}
+
+#[test]
+fn timed_when_shows_both_dates_across_midnight_multiday_and_the_week_end() {
+    let zone = utc_week();
+    let events = vec![
+        timed(
+            "night",
+            "Ночная",
+            at(2026, 12, 31, 23, 0, 0),
+            at(2027, 1, 1, 1, 0, 0),
+        ),
+        timed(
+            "long",
+            "Долгая",
+            at(2026, 12, 29, 8, 0, 0),
+            at(2026, 12, 31, 10, 0, 0),
+        ),
+        timed(
+            "weekend",
+            "Выходные",
+            at(2027, 1, 2, 23, 0, 0),
+            at(2027, 1, 4, 0, 0, 0),
+        ),
+    ];
+    let fixture = single_view(
+        zone.clone(),
+        "alice@example.test",
+        vec![visible_collection(href("multi"), events)],
+    );
+    let projected = project_view(&fixture, 0, plain_style).unwrap();
+    let tooltip_at = |dial: u32| build_tooltip(&projected, 0, dial, now(0, dial)).unwrap();
+
+    // Year changes across midnight: both dates include the year.
+    let night_dial = 3 * 86_400 + 23 * 3600;
+    let night = tooltip_at(night_dial + 60);
+    assert_eq!(night.matches[0].when, "ЧТ, 31.12.2026 · 23:00 – ПТ, 01.01.2027 · 01:00");
+
+    // Several days, both dates and both times are explicit.
+    let long_dial = 86_400 + 8 * 3600;
+    let long = tooltip_at(long_dial + 60);
+    assert_eq!(long.matches[0].when, "ВТ, 29.12.2026 · 08:00 – ЧТ, 31.12.2026 · 10:00");
+
+    // A span ending at the exclusive week end: dial_clock(604800) is Sunday
+    // 24:00; the date stays the week's Sunday (no Monday shift, no panic).
+    let weekend_dial = 5 * 86_400 + 23 * 3600;
+    let weekend = tooltip_at(weekend_dial + 60);
+    assert_eq!(weekend.matches[0].when, "СБ, 02.01.2027 · 23:00 – ВС, 03.01.2027 · 24:00");
+    let late_sunday_dial = 6 * 86_400 + 23 * 3600;
+    assert_eq!(weekend.matches[0].when, "СБ, 02.01.2027 · 23:00 – ВС, 03.01.2027 · 24:00");
+
+    // The same boundary but a same-day span: 23:00–24:00 on Sunday.
+    let single_fixture = single_view(
+        zone,
+        "bob@example.test",
+        vec![visible_collection(
+            href("sunday"),
+            vec![timed(
+                "sunday-late",
+                "Воскресенье",
+                at(2027, 1, 3, 23, 0, 0),
+                at(2027, 1, 4, 0, 0, 0),
+            )],
+        )],
+    );
+    let single_projected = project_view(&single_fixture, 0, plain_style).unwrap();
+    let single = build_tooltip(&single_projected, 0, late_sunday_dial + 60, now(0, late_sunday_dial + 60)).unwrap();
+    assert_eq!(single.matches[0].when, "ВС, 03.01.2027 · 23:00–24:00");
+}
+
+#[test]
+fn all_day_when_includes_the_year_for_single_and_multiday_ranges() {
+    let zone = utc_week();
+    let single_fixture = single_view(
+        zone.clone(),
+        "alice@example.test",
+        vec![visible_collection(
+            href("all-day-single"),
+            vec![all_day("vacation", "Отпуск", naive(2027, 1, 2), naive(2027, 1, 3))],
+        )],
+    );
+    let single_projected = project_view(&single_fixture, 0, plain_style).unwrap();
+    let dial = 5 * 86_400 + 12 * 3600;
+    let single = build_tooltip(&single_projected, 0, dial, now(0, dial)).unwrap();
+    assert_eq!(single.matches[0].when, "СБ, 02.01.2027 · весь день");
+    let text = single.text(0);
+    assert!(text.contains("1. СБ, 02.01.2027 · весь день\r\nОтпуск\r\nfixture calendar"));
+    assert!(!text.contains("fixture calendar ·"), "DATE has no UTC-offset suffix: {text}");
+
+    let multi_fixture = single_view(
+        zone,
+        "bob@example.test",
+        vec![visible_collection(
+            href("all-day-multi"),
+            vec![all_day("new-year", "Новогодние", naive(2026, 12, 31), naive(2027, 1, 3))],
+        )],
+    );
+    let multi_projected = project_view(&multi_fixture, 0, plain_style).unwrap();
+    let multi_dial = 3 * 86_400 + 60;
+    let multi = build_tooltip(&multi_projected, 0, multi_dial, now(0, multi_dial)).unwrap();
+    assert_eq!(
+        multi.matches[0].when,
+        "ЧТ, 31.12.2026 – ВС, 03.01.2027 · весь день"
+    );
 }

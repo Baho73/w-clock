@@ -29,8 +29,9 @@
 // END_MODULE_CONTRACT
 //
 // START_MODULE_MAP
-//   CalendarRingStyle - caller-supplied colour and 1..=8 thickness for one calendar layer (not stored here).
-//   CalendarLayerId / CalendarInstanceId - profile+calendar and source instance identity; Debug redacts content and URLs.
+//   CalendarRingStyle - caller-supplied colour and 1..=16 thickness for one calendar layer (not stored here).
+//   CalendarLayerId - provider-typed layer identity: Yandex with ProfileId and href, or Google(GoogleCalendarKey sub+calendarId); never a fake URL or ProfileId; Debug redacts href/calendarId.
+//   CalendarEventKey / CalendarInstanceId - provider-typed source event identity: Yandex uid+recurrence_id or Google event_id, plus source_index; Debug redacts content.
 //   CalendarDialSpan - one constant-offset part of an instance in local dial seconds; None offset means a DATE event.
 //   CalendarInstance - one source event instance, its original CalendarEvent and its split dial spans (never duplicated by splitting).
 //   CalendarLayerProjection - absolute shared-overlay layer index, sanitised-by-consumer display name, style parameters, neutral Paper RingLayer, instance range.
@@ -51,7 +52,13 @@ use chrono_tz::Tz;
 use url::Url;
 use w_clock_calendar::{CalendarEvent, ProfileId, RecurrenceId};
 
-use super::coordinator::{CalendarView, CollectionStatus, CollectionView, ProfileView};
+use super::coordinator::{
+    CalendarView, CollectionStatus, CollectionView, GoogleDatedInstance, GoogleInstanceTime,
+    ProfileView,
+};
+use super::identity::{
+    CalendarCollectionKey, CalendarProvider, GoogleCalendarKey, GoogleEventId,
+};
 use super::zone::{CalendarZone, CalendarZoneVersion};
 use crate::paper::RingLayer;
 
@@ -68,7 +75,7 @@ pub const DIAL_MINUTES_PER_WEEK: u16 = 10_080;
 pub struct CalendarRingStyle {
     /// sRGB colour, as for any other Paper `RingLayer`.
     pub color: [u8; 3],
-    /// Logical pixel thickness at base diameter 640; validated to 1..=8.
+    /// Logical pixel thickness at base diameter 640; validated to 1..=16.
     pub thickness: u8,
 }
 
@@ -81,48 +88,135 @@ impl CalendarRingStyle {
 
 // ---- identity and content-free Debug ----------------------------------
 
-/// Identity of one calendar collection layer: the account's opaque profile
-/// id and the collection href from the view. `Debug` never prints the href.
+/// Identity of one calendar collection layer, provider-typed. Yandex keeps
+/// its live ProfileId and collection href; Google uses its stable account
+/// key (verified sub) and the opaque calendarId. No fake URL or ProfileId is
+/// made for Google. `Debug` never prints the href or the calendarId.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct CalendarLayerId {
-    pub profile: ProfileId,
-    pub calendar: Url,
+pub enum CalendarLayerId {
+    Yandex { profile: ProfileId, calendar: Url },
+    Google(GoogleCalendarKey),
 }
 
 impl CalendarLayerId {
-    /// The collection href of this identity.
-    pub fn href(&self) -> &Url {
-        &self.calendar
+    pub fn provider(&self) -> CalendarProvider {
+        match self {
+            Self::Yandex { .. } => CalendarProvider::Yandex,
+            Self::Google(_) => CalendarProvider::Google,
+        }
+    }
+
+    /// The Yandex live profile id, or None for a Google layer.
+    pub fn yandex_profile(&self) -> Option<ProfileId> {
+        match self {
+            Self::Yandex { profile, .. } => Some(*profile),
+            Self::Google(_) => None,
+        }
+    }
+
+    /// The Yandex collection href, or None for a Google layer.
+    pub fn yandex_calendar(&self) -> Option<&Url> {
+        match self {
+            Self::Yandex { calendar, .. } => Some(calendar),
+            Self::Google(_) => None,
+        }
+    }
+
+    /// The Google account+calendarId key, or None for a Yandex layer.
+    pub fn google(&self) -> Option<&GoogleCalendarKey> {
+        match self {
+            Self::Google(key) => Some(key),
+            Self::Yandex { .. } => None,
+        }
     }
 }
 
 impl fmt::Debug for CalendarLayerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CalendarLayerId")
-            .field("profile", &self.profile)
-            .field("calendar", &"<redacted>")
-            .finish()
+        match self {
+            Self::Yandex { profile, .. } => f
+                .debug_struct("CalendarLayerId::Yandex")
+                .field("profile", profile)
+                .field("calendar", &"<redacted>")
+                .finish(),
+            Self::Google(key) => f
+                .debug_tuple("CalendarLayerId::Google")
+                .field(key)
+                .finish(),
+        }
     }
 }
 
-/// Identity of one expanded calendar instance: its profile/calendar layer,
-/// iCalendar UID, RECURRENCE-ID (when present) and its index in the source
-/// snapshot. The source index keeps values distinct even if a caller-made
-/// fixture repeats a UID and recurrence id. `Debug` redacts UID and dates.
+/// Provider-typed identity of the source event of one expanded instance.
+/// Yandex keeps iCalendar UID + RECURRENCE-ID; Google uses the event `id`
+/// (never iCalUID). `Debug` redacts every identifying value.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum CalendarEventKey {
+    Yandex {
+        uid: String,
+        recurrence_id: Option<RecurrenceId>,
+    },
+    Google { event_id: GoogleEventId },
+}
+
+impl fmt::Debug for CalendarEventKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Yandex { recurrence_id, .. } => f
+                .debug_struct("CalendarEventKey::Yandex")
+                .field("uid", &"<redacted>")
+                .field("recurrence_id", &recurrence_id.map(|_| "<redacted>"))
+                .finish(),
+            Self::Google { event_id } => f
+                .debug_struct("CalendarEventKey::Google")
+                .field("event_id", event_id)
+                .finish(),
+        }
+    }
+}
+
+/// Identity of one expanded calendar instance: its provider-typed layer,
+/// its provider-typed event key and its index in the source snapshot. The
+/// source index keeps values distinct even if a caller-made fixture repeats
+/// an event id. `Debug` redacts the event key and its dates.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CalendarInstanceId {
     pub layer: CalendarLayerId,
-    pub uid: String,
-    pub recurrence_id: Option<RecurrenceId>,
+    pub event: CalendarEventKey,
     pub source_index: usize,
+}
+
+impl CalendarInstanceId {
+    /// The Yandex iCalendar UID, or None for a Google instance.
+    pub fn yandex_uid(&self) -> Option<&str> {
+        match &self.event {
+            CalendarEventKey::Yandex { uid, .. } => Some(uid),
+            CalendarEventKey::Google { .. } => None,
+        }
+    }
+
+    /// The Yandex RECURRENCE-ID, or None when absent or for Google.
+    pub fn yandex_recurrence_id(&self) -> Option<RecurrenceId> {
+        match &self.event {
+            CalendarEventKey::Yandex { recurrence_id, .. } => *recurrence_id,
+            CalendarEventKey::Google { .. } => None,
+        }
+    }
+
+    /// The Google event id, or None for a Yandex instance.
+    pub fn google_event_id(&self) -> Option<&GoogleEventId> {
+        match &self.event {
+            CalendarEventKey::Google { event_id } => Some(event_id),
+            CalendarEventKey::Yandex { .. } => None,
+        }
+    }
 }
 
 impl fmt::Debug for CalendarInstanceId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CalendarInstanceId")
             .field("layer", &self.layer)
-            .field("uid", &"<redacted>")
-            .field("recurrence_id", &self.recurrence_id.map(|_| "<redacted>"))
+            .field("event", &self.event)
             .field("source_index", &self.source_index)
             .finish()
     }
@@ -273,7 +367,11 @@ pub struct CalendarProjection {
     /// countdown for DATE events uses the calendar dates against this date,
     /// never their UTC endpoints. Debug does not print the date (meeting data).
     pub week_monday: chrono::NaiveDate,
-    /// Number of local/other layers that precede the calendar layers.
+    /// Number of local layers supplied to `project` (its calendar layers are
+    /// offset by this count). After a caller interleaves the stack by a saved
+    /// unified order and remaps all layer indexes this count still describes
+    /// the source local layers; it is no longer necessarily a contiguous
+    /// prefix of `layers`.
     pub local_layer_count: usize,
     pub layers: Vec<CalendarLayerProjection>,
     pub instances: Vec<CalendarInstance>,
@@ -301,7 +399,7 @@ pub enum CalendarProjectionError {
     MissingZone,
     /// The explicitly supplied zone is not exactly the zone bound in the view.
     ZoneMismatch,
-    /// A supplied ring style is outside Paper's 1..=8 thickness range.
+    /// A supplied ring style is outside Paper's 1..=16 thickness range.
     InvalidThickness { layer_index: usize, thickness: u8 },
     /// `local_layer_count + layer ordinal` does not fit in `usize`.
     LayerIndexOverflow,
@@ -314,7 +412,7 @@ impl fmt::Display for CalendarProjectionError {
             Self::ZoneMismatch => f.write_str("calendar zone does not match the zone bound in the view"),
             Self::InvalidThickness { layer_index, thickness } => write!(
                 f,
-                "calendar layer {layer_index}: thickness {thickness} is outside 1..=8"
+                "calendar layer {layer_index}: thickness {thickness} is outside 1..=16"
             ),
             Self::LayerIndexOverflow => f.write_str("calendar layer index would overflow"),
         }
@@ -421,7 +519,7 @@ where
             continue;
         }
 
-        let layer_id = CalendarLayerId {
+        let layer_id = CalendarLayerId::Yandex {
             profile: profile_id,
             calendar: collection.href.clone(),
         };
@@ -436,8 +534,10 @@ where
             }
             let id = CalendarInstanceId {
                 layer: layer_id.clone(),
-                uid: event.uid.clone(),
-                recurrence_id: event.recurrence_id,
+                event: CalendarEventKey::Yandex {
+                    uid: event.uid.clone(),
+                    recurrence_id: event.recurrence_id,
+                },
                 source_index,
             };
             pending.push((id, event.clone(), spans));
@@ -450,7 +550,7 @@ where
             .checked_add(layers.len())
             .ok_or(CalendarProjectionError::LayerIndexOverflow)?;
         let style = style_for(profile, collection);
-        if !(1..=8).contains(&style.thickness) {
+        if !(1..=16).contains(&style.thickness) {
             return Err(CalendarProjectionError::InvalidThickness {
                 layer_index,
                 thickness: style.thickness,
@@ -476,6 +576,108 @@ where
         layers.push(CalendarLayerProjection {
             id: layer_id,
             display_name: collection.display_name.clone(),
+            layer_index,
+            ring: RingLayer {
+                color: style.color,
+                thickness: style.thickness,
+                active_ranges,
+            },
+            instances: instance_start..instances.len(),
+        });
+    }
+
+    // The Google rings are appended to the same shared stack (after the
+    // Yandex ones), never into a separate overlay. The view's ONE Google
+    // admission rule (visible_google_calendars) decides which calendars
+    // exist; this loop does not filter a second time.
+    for (account, calendar) in view.visible_google_calendars() {
+        let google_key = GoogleCalendarKey::new(
+            account.account.clone(),
+            calendar.calendar_id.clone(),
+        );
+        let layer_id = CalendarLayerId::Google(google_key.clone());
+        // A unique Google event id is its whole identity: its source_index is
+        // 0 regardless of any other id present. Adding or removing a
+        // neighbouring event therefore never changes another instance's
+        // CalendarInstanceId. Only a duplicated id (a caller-made fixture)
+        // gets the ordinal among its own duplicates, in input order.
+        // Google "Show as free" (transparent=true) is not busy time: such an
+        // instance produces no span, instance, index/hits entry or tooltip and
+        // is ignored BEFORE ids are counted, so it cannot affect the ordinal
+        // identity of an opaque event with the same id. The cached snapshot and
+        // the calendar's visibility/selection are never modified here.
+        let mut id_counts: BTreeMap<&GoogleEventId, usize> = BTreeMap::new();
+        for instance in calendar.instances.iter().filter(|instance| !instance.transparent) {
+            *id_counts.entry(&instance.event_id).or_insert(0) += 1;
+        }
+        let mut duplicate_ordinal: BTreeMap<&GoogleEventId, usize> = BTreeMap::new();
+        let mut pending: Vec<(CalendarInstanceId, CalendarEvent, Vec<CalendarDialSpan>)> =
+            Vec::new();
+        for instance in calendar.instances.iter().filter(|instance| !instance.transparent) {
+            let source_index = if id_counts[&instance.event_id] > 1 {
+                let ordinal = duplicate_ordinal.entry(&instance.event_id).or_insert(0);
+                let value = *ordinal;
+                *ordinal += 1;
+                value
+            } else {
+                0
+            };
+            let event = google_instance_event(instance, zone);
+            let spans = match event_spans(
+                &event,
+                zone,
+                monday_midnight,
+                week_start,
+                week_end,
+                &transitions,
+            ) {
+                Some(spans) => spans,
+                None => continue,
+            };
+            if spans.is_empty() {
+                continue;
+            }
+            let id = CalendarInstanceId {
+                layer: layer_id.clone(),
+                event: CalendarEventKey::Google {
+                    event_id: instance.event_id.clone(),
+                },
+                source_index,
+            };
+            pending.push((id, event, spans));
+        }
+        if pending.is_empty() {
+            continue;
+        }
+
+        let layer_index = local_layer_count
+            .checked_add(layers.len())
+            .ok_or(CalendarProjectionError::LayerIndexOverflow)?;
+        let style = view.style_for_key(&CalendarCollectionKey::Google(google_key));
+        if !(1..=16).contains(&style.thickness) {
+            return Err(CalendarProjectionError::InvalidThickness {
+                layer_index,
+                thickness: style.thickness,
+            });
+        }
+        let style: CalendarRingStyle = style.into();
+
+        let instance_start = instances.len();
+        let mut drawing: Vec<(u16, u16)> = Vec::new();
+        for (id, event, mut spans) in pending {
+            spans.sort_by_key(|span| (span.start_second, span.end_second, span.offset_seconds));
+            drawing.extend(spans.iter().map(minute_range_of_span));
+            instances.push(CalendarInstance { id, layer_index, event, spans });
+        }
+        let mut active_ranges = merge_minute_ranges(drawing);
+        if active_ranges.is_empty() {
+            instances.truncate(instance_start);
+            continue;
+        }
+        active_ranges.shrink_to_fit();
+        layers.push(CalendarLayerProjection {
+            id: layer_id,
+            display_name: calendar.display_name.clone(),
             layer_index,
             ring: RingLayer {
                 color: style.color,
@@ -732,6 +934,48 @@ fn ceil_second(moment: DateTime<Utc>) -> i64 {
 
 fn relative_dial_second(local_naive: chrono::NaiveDateTime, monday_midnight: chrono::NaiveDateTime) -> i64 {
     (local_naive - monday_midnight).num_seconds()
+}
+
+/// The accepted Google instance in the shared CalendarEvent shape used by the
+/// one projection/tooltip path. The provider-typed identity stays in
+/// CalendarInstanceId::event (Google event id); this value supplies only the
+/// display data and the interval the common span arithmetic consumes.
+fn google_instance_event(instance: &GoogleDatedInstance, zone: &CalendarZone) -> CalendarEvent {
+    let (start, end, all_day, start_date, end_date) = match &instance.time {
+        GoogleInstanceTime::Utc { start, end } => (*start, *end, false, None, None),
+        GoogleInstanceTime::LocalDate { start_date, end_date } => {
+            let start = local_date_start_utc(zone.timezone(), *start_date);
+            let end = local_date_start_utc(zone.timezone(), *end_date);
+            (start, end, true, Some(*start_date), Some(*end_date))
+        }
+    };
+    CalendarEvent {
+        uid: instance.event_id.as_str().to_owned(),
+        recurrence_id: None,
+        title: instance.title.clone(),
+        location: instance.location.clone(),
+        start,
+        end,
+        all_day,
+        start_date,
+        end_date,
+        transparent: instance.transparent,
+        tentative: instance.tentative,
+    }
+}
+
+/// UTC instant of a local DATE boundary in the verified week zone. It is used
+/// only for the ordering of all-day instances: their dial ranges and tooltip
+/// countdown use the local calendar dates, never these UTC endpoints.
+fn local_date_start_utc(timezone: Tz, date: chrono::NaiveDate) -> DateTime<Utc> {
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .expect("a valid date always has a midnight");
+    match timezone.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(local) => local.with_timezone(&Utc),
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        chrono::LocalResult::None => Utc.from_utc_datetime(&naive),
+    }
 }
 
 fn event_spans(

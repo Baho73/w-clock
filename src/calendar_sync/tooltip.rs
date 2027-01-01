@@ -12,7 +12,7 @@
 
 // START_MODULE_CONTRACT
 //   PURPOSE: Build the pure calendar-band tooltip model from one displayed Paper layout and one displayed CalendarProjection, including angle rounding, byte/physical-DPI mapping and paged scrolling.
-//   SCOPE: Local hit geometry, all-match enumeration in the projection's start/title order, control-character sanitisation, UTC-offset labels for the repeated hour, countdown to start/end, date-only times and deterministic scroll/page text. No Win32 window, clock, storage, network, logging or centre-caption change.
+//   SCOPE: Local hit geometry, all-match enumeration in the projection's start/title order, control-character sanitisation, UTC-offset labels for the repeated hour, countdown to start/end, dated local when labels (full year, multi-day ranges) and deterministic scroll/page text. No Win32 window, clock, storage, network, logging or centre-caption change.
 //   DEPENDS: M-PAPER, M-CALENDAR-SYNC (projection)
 //   LINKS: M-CALENDAR-SYNC, V-M-CALENDAR-SYNC, M-WINDOW, M-PAPER
 // END_MODULE_CONTRACT
@@ -172,7 +172,9 @@ pub struct TooltipMatch {
     pub instance_index: usize,
     /// Sanitised event title (the calendar fallback is «Занято»).
     pub title: String,
-    /// Local wall-clock range in the weekday-dial form (dated for DATE events).
+    /// Full local date and time from projection.week_monday + the dial second:
+    /// "СБ, 02.01.2027 · 18:00–23:00" (both dates for a multi-day span;
+    /// "СБ, 02.01.2027 · весь день" for a DATE event).
     pub when: String,
     /// Distinct local-minus-UTC offsets matched at this dial second, or None
     /// for a DATE event. Several values mean one long instance covers both
@@ -254,9 +256,12 @@ impl CalendarTooltip {
         let mut out = format!("Встречи на это время · {}", self.matches.len());
         for (offset, item) in self.matches[range.clone()].iter().enumerate() {
             out.push_str("\r\n\r\n");
-            out.push_str(&format!("{}. {}", range.start + offset + 1, item.title));
+            // The date/time line goes FIRST, before the event title.
+            out.push_str(&format!("{}. {}", range.start + offset + 1, item.when));
             out.push_str("\r\n");
-            out.push_str(&format!("{} · {}", self.calendar, item.when));
+            out.push_str(&item.title);
+            out.push_str("\r\n");
+            out.push_str(&self.calendar);
             if let Some(offset) = &item.offset {
                 out.push_str(" · ");
                 out.push_str(offset);
@@ -449,11 +454,14 @@ fn tooltip_match(
     };
     let (when, countdown) = if event.all_day {
         (
-            all_day_when(event.start_date, event.end_date, &instance.spans),
+            all_day_when(event.start_date, event.end_date, &instance.spans, projection.week_monday),
             all_day_countdown(event.start_date, event.end_date, projection.week_monday, now.local_second),
         )
     } else {
-        (timed_when(&instance.spans), timed_countdown(event.start, event.end, now.utc_second))
+        (
+            timed_when(&instance.spans, projection.week_monday),
+            timed_countdown(event.start, event.end, now.utc_second),
+        )
     };
     let offset = if event.all_day || hit.offset_seconds.is_empty() {
         None
@@ -474,7 +482,7 @@ fn tooltip_match(
     TooltipMatch { instance_index, title, when, offset, countdown }
 }
 
-fn timed_when(spans: &[CalendarDialSpan]) -> String {
+fn timed_when(spans: &[CalendarDialSpan], week_monday: NaiveDate) -> String {
     let Some(start) = spans.iter().map(|span| span.start_second).min() else {
         return String::new();
     };
@@ -483,12 +491,15 @@ fn timed_when(spans: &[CalendarDialSpan]) -> String {
     let (end_day, end_hour, end_minute) = dial_clock(end);
     let start_clock = format!("{start_hour:02}:{start_minute:02}");
     let end_clock = format!("{end_hour:02}:{end_minute:02}");
+    let start_date = dial_date(week_monday, start_day);
+    let end_date = dial_date(week_monday, end_day);
     if start_day == end_day {
-        format!("{} {start_clock}–{end_clock}", WEEKDAYS[start_day])
+        format!("{} · {start_clock}–{end_clock}", date_label(start_date))
     } else {
         format!(
-            "{} {start_clock} – {} {end_clock}",
-            WEEKDAYS[start_day], WEEKDAYS[end_day]
+            "{} · {start_clock} – {} · {end_clock}",
+            date_label(start_date),
+            date_label(end_date)
         )
     }
 }
@@ -504,28 +515,45 @@ fn dial_clock(second: u32) -> (usize, u32, u32) {
     (day, in_day / 3600, (in_day % 3600) / 60)
 }
 
+/// The calendar date of a dial weekday index: projection.week_monday is the
+/// sole source (never the system date). dial_clock(604800) is Sunday 24:00:
+/// its date stays the Sunday of this week, "ВС, <date> · 24:00", and is never
+/// shifted to a Monday or allowed to panic.
+fn dial_date(week_monday: NaiveDate, day_index: usize) -> NaiveDate {
+    week_monday
+        .checked_add_days(chrono::Days::new(day_index as u64))
+        .unwrap_or(week_monday)
+}
+
 const WEEKDAYS: [&str; 7] = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 
 fn all_day_when(
     start_date: Option<NaiveDate>,
     end_date: Option<NaiveDate>,
     spans: &[CalendarDialSpan],
+    week_monday: NaiveDate,
 ) -> String {
     let (Some(start), Some(end)) = (start_date, end_date) else {
-        return timed_when(spans);
+        return timed_when(spans, week_monday);
     };
     let start_label = date_label(start);
     let end_label = date_label(end);
     if (end - start).num_days() == 1 {
-        format!("весь день · {start_label}")
+        format!("{start_label} · весь день")
     } else {
-        format!("весь день · {start_label} – {end_label}")
+        format!("{start_label} – {end_label} · весь день")
     }
 }
 
+/// Weekday, DD.MM.YYYY — the year is always included (for DATE events too).
 fn date_label(date: NaiveDate) -> String {
     let weekday = WEEKDAYS[date.weekday().num_days_from_monday() as usize];
-    format!("{weekday} {:02}.{:02}", date.day(), date.month())
+    format!(
+        "{weekday}, {:02}.{:02}.{:04}",
+        date.day(),
+        date.month(),
+        date.year()
+    )
 }
 
 fn minutes_until(seconds: i64) -> u64 {

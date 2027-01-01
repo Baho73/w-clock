@@ -79,6 +79,8 @@ pub const BACKUP_FILE_NAME: &str = "schedules.backup.json";
 pub const LOCK_FILE_NAME: &str = "schedules.lock";
 /// The independent red elapsed-week arc toggle; absence means `true`.
 pub const WEEK_ARC_FILE_NAME: &str = "week-arc.json";
+/// The user's unified ring order (opaque stable tokens, local + calendar).
+pub const RING_ORDER_FILE_NAME: &str = "ring-order.json";
 
 /// Attempts to open a busy storage lock before reporting [`StorageError::Conflict`].
 const LOCK_ATTEMPTS: u32 = 20;
@@ -183,6 +185,11 @@ impl Storage {
     /// Separate week-arc toggle: `week-arc.json`.
     pub fn week_arc_path(&self) -> PathBuf {
         self.dir.join(WEEK_ARC_FILE_NAME)
+    }
+
+    /// Unified ring order file: `ring-order.json`.
+    pub fn ring_order_path(&self) -> PathBuf {
+        self.dir.join(RING_ORDER_FILE_NAME)
     }
 
     /// Candidate path for the next temporary write: `schedules.json.<pid>.<sequence>.tmp`.
@@ -580,6 +587,69 @@ impl Storage {
     ///
     /// There is no backup for this small toggle: a failed write removes its own
     /// temp file and leaves the previous `week-arc.json` exactly as it was.
+    /// Read the unified ring-order token list. A missing file is the default
+    /// order (empty vector). A damaged file is an explicit error and the
+    /// caller must fall back to the default order without changing anything.
+    pub fn load_ring_order(&self) -> Result<Vec<String>, StorageError> {
+        let path = self.ring_order_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(StorageError::Io {
+                    action: "read the ring order file",
+                    path,
+                    source: error,
+                });
+            }
+        };
+        let order: Vec<String> = serde_json::from_slice(&bytes).map_err(|error| {
+            StorageError::InvalidRingOrder { path: path.clone(), problem: error.to_string() }
+        })?;
+        if order.len() > 4096 || order.iter().any(|token| token.is_empty() || token.len() > 160) {
+            return Err(StorageError::InvalidRingOrder {
+                path,
+                problem: "ring order tokens are malformed".to_owned(),
+            });
+        }
+        Ok(order)
+    }
+
+    /// Atomically save the unified ring-order token list.
+    pub fn save_ring_order(&self, order: &[String]) -> Result<(), StorageError> {
+        let bytes = serde_json::to_vec(order).map_err(|error| StorageError::Encode(error.to_string()))?;
+        let target = self.ring_order_path();
+        let (temp_path, mut file) = match self.create_named_temp(RING_ORDER_FILE_NAME) {
+            Ok(pair) => pair,
+            Err((path, error)) => {
+                return Err(StorageError::Io {
+                    action: "create the temporary ring order file",
+                    path,
+                    source: error,
+                });
+            }
+        };
+        if let Err(error) = write_and_flush(&mut file, &bytes) {
+            drop(file);
+            let _ = fs::remove_file(&temp_path);
+            return Err(StorageError::Io {
+                action: "write the temporary ring order file",
+                path: temp_path,
+                source: error,
+            });
+        }
+        drop(file);
+        if let Err(error) = install_temp(&target, &temp_path, None) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(StorageError::Io {
+                action: "replace the ring order file",
+                path: target,
+                source: error,
+            });
+        }
+        Ok(())
+    }
+
     fn install_week_arc(&self, bytes: &[u8]) -> Result<(), StorageError> {
         let target = self.week_arc_path();
         let (temp_path, mut file) = match self.create_named_temp(WEEK_ARC_FILE_NAME) {
@@ -804,6 +874,11 @@ pub enum StorageError {
         path: PathBuf,
         problem: String,
     },
+    /// The ring-order file exists but its content is not a valid token list.
+    InvalidRingOrder {
+        path: PathBuf,
+        problem: String,
+    },
     /// The saved list differs from the list this instance loaded (another
     /// instance saved first), or the storage lock stayed busy. Restart to
     /// load the current list; the save was refused without writing.
@@ -852,6 +927,11 @@ impl fmt::Display for StorageError {
             StorageError::InvalidWeekArc { path, problem } => write!(
                 formatter,
                 "cannot load the saved week arc setting {}: {problem}",
+                path.display(),
+            ),
+            StorageError::InvalidRingOrder { path, problem } => write!(
+                formatter,
+                "cannot load the saved ring order {}: {problem}",
                 path.display(),
             ),
             StorageError::Conflict => formatter.write_str(

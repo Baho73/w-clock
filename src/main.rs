@@ -59,16 +59,18 @@ use std::time::Duration;
 
 use w_clock::paper;
 use w_clock::schedule::{
-    self, Date as ScheduleDate, LocalOffset, ScheduleList, ScheduleRules, SystemLocalOffset,
+    self, Date as ScheduleDate, LocalOffset, Ring, ScheduleList, ScheduleRules, SystemLocalOffset,
 };
 use w_clock::storage::Storage;
 use w_clock::week::{LocalDateTime, WeekError, WeekSnapshot};
 
-use crate::calendar_sync::appearance::{CalendarAppearance, CalendarAppearanceDraft};
+use crate::calendar_sync::appearance::{
+    next_appearance_request, AppearanceUpdate, CalendarAppearance, CalendarAppearanceDraft,
+};
 use crate::calendar_sync::coordinator::CalendarView;
 use crate::calendar_sync::projection::{CalendarLayerId, CalendarProjection};
 use crate::calendar_sync::tooltip::{
-    self, CalendarTooltip, TooltipNow, TooltipTarget,
+    self, CalendarTooltip, TooltipNow,
 };
 use crate::calendar_sync::window::{CalendarWindow, WM_CALENDAR_VIEW_CHANGED};
 use crate::calendar_sync::zone::{
@@ -83,12 +85,12 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
     GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
     BLENDFUNCTION, AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, ScreenToClient,
+    ClientToScreen, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, ScreenToClient,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON,
-    VK_RBUTTON,
+    GetAsyncKeyState, ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+    VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::System::SystemInformation::GetSystemTime;
 use windows_sys::Win32::System::Time::SystemTimeToTzSpecificLocalTimeEx;
@@ -121,13 +123,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, SIZE_MINIMIZED, SW_HIDE, IsIconic,
     GetWindow, GetWindowLongPtrW, SetWindowLongPtrW,
-    WM_MOUSEMOVE, WM_SHOWWINDOW, WNDPROC,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_MOUSEMOVE, WM_SHOWWINDOW, WNDPROC,
 };
 
 mod rings_dialog;
 // Private module of the binary (T-002 storage boundary); not opened from main yet.
 mod calendar_sync;
 mod calendar_dialog;
+// T-002 Google Desktop login: OAuth/PKCE and loopback callback; not wired to UI yet.
+mod google;
 
 // Minimal DWM imports used only for taskbar/Alt+Tab iconic previews. They are
 // declared here so Cargo.toml and Cargo.lock need no extra windows-sys feature.
@@ -208,6 +212,12 @@ const CALENDAR_TOOLTIP_POLL_MS: u32 = 120;
 const WM_CALENDAR_TOOLTIP_WHEEL: u32 = 0x8000 + 0x108;
 /// The single tool id inside our TOOLTIPS_CLASSW window.
 const CALENDAR_TOOLTIP_TOOL_ID: usize = 1;
+/// ComCtl32's `TTTOOLINFOW_V2_SIZE`: the TOOLINFO layout WITHOUT the optional
+/// trailing `lpReserved` pointer. `size_of::<TTTOOLINFOW>()` in windows-sys
+/// includes that pointer (72 bytes on x64); `TTM_ADDTOOLW` rejects the full
+/// size with 0, so every message that carries TOOLINFO must use this V2 size
+/// (64 on x64, and the same pointer-width convention on other bitness).
+const TTTOOLINFOW_V2_SIZE: usize = size_of::<TTTOOLINFOW>() - size_of::<*mut c_void>();
 /// Zone-change watchdog period. It must be at most one second.
 const WATCHDOG_INTERVAL_MS: u32 = 500;
 /// Light cursor polling (GetCursorPos only) for the taskbar hover preview.
@@ -219,6 +229,25 @@ const MENU_EXIT: usize = 101;
 const MENU_SCHEDULES: usize = 102;
 const MENU_WEEK_ARC: usize = 103;
 const MENU_CALENDAR_CONNECT: usize = 104;
+const MENU_GOOGLE_CONNECT: usize = 105;
+
+/// What a «Календари» submenu command does. Kept pure so a test can pin the
+/// two ids to their providers: the Yandex item only opens the Yandex page,
+/// while the Google item also starts the explicit browser sign-in. Both go to
+/// the SAME calendar manager — never to the schedules file dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CalendarMenuRoute {
+    YandexPage,
+    GooglePageAndLogin,
+}
+
+fn calendar_menu_route(command: usize) -> Option<CalendarMenuRoute> {
+    match command {
+        MENU_CALENDAR_CONNECT => Some(CalendarMenuRoute::YandexPage),
+        MENU_GOOGLE_CONNECT => Some(CalendarMenuRoute::GooglePageAndLogin),
+        _ => None,
+    }
+}
 
 #[cfg(debug_assertions)]
 const USAGE: &str = "usage: w-clock [--demo] [--at YYYY-MM-DDTHH:MM[:SS[.mmm]]] [--size LOGICAL_PX]\n  --at and --size exist only in debug builds: --at substitutes one fixed local moment, --size sets\n  the logical diameter (never below 400).";
@@ -1043,7 +1072,177 @@ fn frame_to_presentation(
 //   OUTPUTS: { Result<PreparedView, String> - frame, fresh local time/delay, UTC minute, per-index warnings, zone-failure flag and the calendar-zone state or hidden reason }
 //   SIDE_EFFECTS: reads the time source and the Windows time zone; may re-verify and remember the calendar week in zone_cache; no disk mutation
 // END_CONTRACT: prepare_view_with
-fn prepare_view_with_appearance(
+// ---- unified local + calendar ring order ----------------------------------
+
+/// Deterministic content hash for an order token (never a HashMap-default
+/// hasher): two independently seeded 64-bit FNV-1a streams over the parts.
+fn ring_order_hash(parts: &[&str]) -> String {
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for part in parts {
+        for byte in part.as_bytes() {
+            h1 ^= u64::from(*byte);
+            h1 = h1.wrapping_mul(0x100000001b3);
+            h2 ^= u64::from(*byte);
+            h2 = h2.wrapping_mul(0x9e3779b97f4a7c15).rotate_left(5);
+        }
+        h1 ^= 0xff;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= 0x9e;
+        h2 = h2.wrapping_mul(0x9e3779b97f4a7c15);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+/// Stable identity of a LOCAL ring for the unified order: a hash of the
+/// validated schedule document only. Colour, thickness and visibility are
+/// deliberately excluded, so editing them does not move/lose the ring.
+fn local_ring_order_token(ring: &Ring) -> String {
+    let document = serde_json::to_string(&ring.schedule).unwrap_or_default();
+    format!("l:{}", ring_order_hash(&[&document]))
+}
+
+/// Tokens for all local rings in list order (hidden rings included).
+pub(crate) fn local_ring_order_tokens(list: &ScheduleList) -> Vec<String> {
+    list.rings.iter().map(local_ring_order_token).collect()
+}
+
+fn yandex_order_token(login: &str, principal: &str, href: &str) -> String {
+    format!("y:{}", ring_order_hash(&[login, principal, href]))
+}
+
+fn google_order_token(sub: &str, calendar_id: &str) -> String {
+    format!("g:{}", ring_order_hash(&[sub, calendar_id]))
+}
+
+/// Tokens of the calendar appearance draft rows, in the default draft order:
+/// Yandex collections first, then Google calendars. Uses only durable
+/// identity fields (login+principal+href, sub+calendarId), never the
+/// transient ProfileId or the session generation.
+pub(crate) fn calendar_draft_order_tokens(calendar: &CalendarAppearanceDraft) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for row in &calendar.collections {
+        tokens.push(yandex_order_token(
+            row.key.login(),
+            row.principal.as_ref().map(|url| url.as_str()).unwrap_or(""),
+            row.href.as_str(),
+        ));
+    }
+    for row in &calendar.google_collections {
+        if let crate::calendar_sync::identity::CalendarCollectionKey::Google(key) =
+            &row.target.collection
+        {
+            tokens.push(google_order_token(
+                key.account().sub().as_str(),
+                key.calendar_id().as_str(),
+            ));
+        }
+    }
+    tokens
+}
+
+/// Token of one projected calendar layer, resolved through its durable view
+/// identity. The Yandex ProfileId is only a lookup key here; the token itself
+/// is the durable login+principal+href triple.
+fn calendar_layer_order_token(
+    view: &CalendarView,
+    id: &crate::calendar_sync::projection::CalendarLayerId,
+) -> Option<String> {
+    match id {
+        crate::calendar_sync::projection::CalendarLayerId::Yandex { profile, calendar } => {
+            let profile_view = view.profile(*profile)?;
+            Some(yandex_order_token(
+                profile_view.key.login(),
+                profile_view.principal.as_ref().map(|url| url.as_str()).unwrap_or(""),
+                calendar.as_str(),
+            ))
+        }
+        crate::calendar_sync::projection::CalendarLayerId::Google(key) => Some(google_order_token(
+            key.account().sub().as_str(),
+            key.calendar_id().as_str(),
+        )),
+    }
+}
+
+/// Reorder the built local+calendar stack by the persisted unified order.
+/// Unknown/new tokens are appended in default order, missing/stale tokens are
+/// ignored. After the permutation every layer_index in the projection
+/// (layers, instances, index.layers) is remapped to the same position as the
+/// Paper layout's ring band, so hit-test/tooltip/pin/wheel stay consistent.
+/// Returns true when the order actually changed.
+fn apply_unified_ring_order(
+    list: &ScheduleList,
+    view: &CalendarView,
+    overlay: &mut Vec<paper::RingLayer>,
+    projection: &mut crate::calendar_sync::projection::CalendarProjection,
+    ring_order: &[String],
+) -> bool {
+    if ring_order.is_empty() {
+        return false;
+    }
+    let local_count = projection.local_layer_count;
+    if local_count > overlay.len() || overlay.len() - local_count != projection.layers.len() {
+        return false;
+    }
+    let local_tokens = local_ring_order_tokens(list);
+    let mut tokens: Vec<String> = Vec::with_capacity(overlay.len());
+    for (index, ring) in list.rings.iter().enumerate() {
+        if ring.visible {
+            tokens.push(local_tokens.get(index).cloned().unwrap_or_default());
+        }
+    }
+    if tokens.len() != local_count {
+        return false;
+    }
+    // project() emits the calendar layers in ascending layer_index order.
+    let mut layers_by_index: Vec<&crate::calendar_sync::projection::CalendarLayerProjection> =
+        projection.layers.iter().collect();
+    layers_by_index.sort_by_key(|layer| layer.layer_index);
+    for layer in layers_by_index {
+        tokens.push(calendar_layer_order_token(view, &layer.id).unwrap_or_else(|| {
+            format!("?{}", layer.layer_index)
+        }));
+    }
+    if tokens.len() != overlay.len() {
+        return false;
+    }
+    let mut used = vec![false; tokens.len()];
+    let mut permutation: Vec<usize> = Vec::with_capacity(tokens.len());
+    for wanted in ring_order {
+        if let Some(index) = (0..tokens.len()).find(|&i| !used[i] && tokens[i] == *wanted) {
+            used[index] = true;
+            permutation.push(index);
+        }
+    }
+    for (index, was_used) in used.iter().enumerate() {
+        if !was_used {
+            permutation.push(index);
+        }
+    }
+    if permutation.iter().enumerate().all(|(new, old)| new == *old) {
+        return false;
+    }
+    let old_rings = std::mem::take(overlay);
+    *overlay = permutation.iter().map(|&old| old_rings[old].clone()).collect();
+    let mut new_index_of_old = vec![0usize; old_rings.len()];
+    for (new_index, &old_index) in permutation.iter().enumerate() {
+        new_index_of_old[old_index] = new_index;
+    }
+    for layer in &mut projection.layers {
+        layer.layer_index = new_index_of_old[layer.layer_index];
+    }
+    for instance in &mut projection.instances {
+        instance.layer_index = new_index_of_old[instance.layer_index];
+    }
+    for layer in &mut projection.index.layers {
+        layer.layer_index = new_index_of_old[layer.layer_index];
+    }
+    projection.layers.sort_by_key(|layer| layer.layer_index);
+    projection.index.layers.sort_by_key(|layer| layer.layer_index);
+    true
+}
+
+fn prepare_view_with_appearance_ordered(
     renderer: &paper::Renderer,
     diameter_logical_px: f32,
     source: &dyn TimeSource,
@@ -1055,6 +1254,7 @@ fn prepare_view_with_appearance(
     calendar_view: Option<&CalendarView>,
     calendar_appearance: CalendarAppearance,
     appearance_draft: Option<&CalendarAppearanceDraft>,
+    ring_order: &[String],
 ) -> Result<PreparedView, String> {
     list.validate().map_err(|error| error.to_string())?;
     let refresh = refresh_clock(source, demo_enabled).map_err(|error| error.to_string())?;
@@ -1065,11 +1265,12 @@ fn prepare_view_with_appearance(
     let zone_failed = zone.take_failure();
     let calendar_zone = calendar_zone_for_frame(zone_cache, zone_probe, monday, &refresh);
 
-    // The calendar layers follow the local visible layers in the one shared
-    // stack. The count includes local layers that are visible but empty for
-    // this week (Paper lets an empty layer take no space but keeps its index).
-    // The centre caption stays the local schedule caption: the projection
-    // never carries or replaces one.
+    // The calendar layers are projected with local_layer_count offset, then
+    // the optional saved unified ring order interleaves local and calendar
+    // layers by stable tokens (apply_unified_ring_order). The count includes
+    // local layers that are visible but empty for this week (Paper lets an
+    // empty layer take no space but keeps its index). The centre caption stays
+    // the local schedule caption: the projection never carries or replaces one.
     // The dialog draft is applied only to this local copy of the fresh view:
     // it changes visibility/style/options for this frame, never the store, the
     // coordinator view or any sync/cache state.
@@ -1085,7 +1286,7 @@ fn prepare_view_with_appearance(
             // project() itself refuses a view whose bound zone is missing or a
             // different version: an old week's data can never reach a frame
             // built for the freshly verified week.
-            if let Ok(projected) = crate::calendar_sync::projection::project(
+            if let Ok(mut projected) = crate::calendar_sync::projection::project(
                 view,
                 verified_zone,
                 local_layer_count,
@@ -1095,6 +1296,13 @@ fn prepare_view_with_appearance(
                     .overlay
                     .rings
                     .extend(projected.layers.iter().map(|layer| layer.ring.clone()));
+                apply_unified_ring_order(
+                    list,
+                    view,
+                    &mut built.overlay.rings,
+                    &mut projected,
+                    ring_order,
+                );
                 calendar_projection = Some(Arc::new(projected));
             }
         }
@@ -1132,6 +1340,37 @@ fn prepare_view_with_appearance(
         calendar_zone,
     })
 }
+/// Compatibility wrapper: callers without an explicit ring order use the
+/// default local-then-calendar stack.
+fn prepare_view_with_appearance(
+    renderer: &paper::Renderer,
+    diameter_logical_px: f32,
+    source: &dyn TimeSource,
+    demo_enabled: bool,
+    list: &ScheduleList,
+    show_week_arc: bool,
+    zone_cache: &CalendarZoneCache,
+    zone_probe: &dyn WindowsTimeZoneProbe,
+    calendar_view: Option<&CalendarView>,
+    calendar_appearance: CalendarAppearance,
+    appearance_draft: Option<&CalendarAppearanceDraft>,
+) -> Result<PreparedView, String> {
+    prepare_view_with_appearance_ordered(
+        renderer,
+        diameter_logical_px,
+        source,
+        demo_enabled,
+        list,
+        show_week_arc,
+        zone_cache,
+        zone_probe,
+        calendar_view,
+        calendar_appearance,
+        appearance_draft,
+        &[],
+    )
+}
+
 /// Compatibility wrapper for callers/tests that use the default saved view
 /// appearance and no draft. Production paths call the full function above so
 /// the shared gap/Inside-Outside/visibility/style are always explicit.
@@ -1226,6 +1465,10 @@ struct ShellState {
     /// is never saved, never mutates the coordinator view and is dropped whole
     /// on cancel/close.
     calendar_appearance_draft: Option<CalendarAppearanceDraft>,
+    /// Persisted unified local+calendar ring order tokens (Storage ring-order.json).
+    ring_order: Vec<String>,
+    /// Dialog-owned unified order installed together with preview_rings.
+    preview_ring_order: Option<Vec<String>>,
     /// Cached Windows->IANA calendar week. Unavailable hides only the calendar
     /// projection; schedule rings keep their own Windows-offset projection.
     calendar_zone: CalendarZoneCache,
@@ -1235,6 +1478,10 @@ struct ShellState {
     /// Window-side calendar bridge. None in --demo (the demo never resolves the
     /// vault path, never starts a coordinator and never touches the network).
     calendar: Option<CalendarWindow>,
+    /// Test seam: a fixed immutable view standing in for the coordinator view,
+    /// so main preview/layout tests can carry calendar rings without a worker.
+    #[cfg(test)]
+    calendar_view_override: Option<Arc<CalendarView>>,
     /// True after a calendar-safe fallback could not even present a safe
     /// frame: the window is hidden until a later refresh succeeds.
     calendar_hidden: bool,
@@ -1277,6 +1524,10 @@ struct ShellState {
     calendar_tooltip_scroll: usize,
     calendar_tooltip_position: Option<POINT>,
     calendar_tooltip_timer: bool,
+    /// T-001 click pin: after a left click on an active calendar segment the
+    /// card stays put. Hover moves/leave no longer hide or replace it; the
+    /// poll timer rebuilds the same anchor identity. Cleared by every hide.
+    calendar_tooltip_pinned: bool,
     fatal: bool,
     exit_code: i32,
 }
@@ -1299,11 +1550,17 @@ impl ShellState {
         self.prepare_view_for(self.active_list(), self.diameter_logical_px)
     }
 
+    fn effective_ring_order(&self) -> &[String] {
+        self.preview_ring_order.as_deref().unwrap_or(&self.ring_order)
+    }
+
     fn prepare_view_for(&self, list: &ScheduleList, diameter: f32) -> Result<PreparedView, String> {
+        let ring_order = self.effective_ring_order().to_vec();
         self.prepare_view_for_with_appearance(
             list,
             diameter,
             self.calendar_appearance_draft.as_ref(),
+            &ring_order,
         )
     }
 
@@ -1316,6 +1573,7 @@ impl ShellState {
         list: &ScheduleList,
         diameter: f32,
         appearance_draft: Option<&CalendarAppearanceDraft>,
+        ring_order: &[String],
     ) -> Result<PreparedView, String> {
         // --demo is the original dial: every render path ignores saved and
         // draft rings, even if some state somehow carries them.
@@ -1325,7 +1583,7 @@ impl ShellState {
             .map(|draft| draft.appearance)
             .or_else(|| view.as_ref().map(|view| view.appearance))
             .unwrap_or_default();
-        let prepared = prepare_view_with_appearance(
+        let prepared = prepare_view_with_appearance_ordered(
             &self.renderer,
             diameter,
             self.source.as_ref(),
@@ -1337,6 +1595,7 @@ impl ShellState {
             view.as_deref(),
             appearance,
             appearance_draft,
+            ring_order,
         )?;
         self.sync_calendar_zone(&prepared.calendar_zone);
         Ok(prepared)
@@ -1356,7 +1615,8 @@ impl ShellState {
             .map(|draft| draft.appearance)
             .or_else(|| view.as_ref().map(|view| view.appearance))
             .unwrap_or_default();
-        let prepared = prepare_view_with_appearance(
+        let ring_order = self.effective_ring_order().to_vec();
+        let prepared = prepare_view_with_appearance_ordered(
             renderer,
             diameter,
             self.source.as_ref(),
@@ -1368,6 +1628,7 @@ impl ShellState {
             view.as_deref(),
             appearance,
             appearance_draft,
+            &ring_order,
         )?;
         self.sync_calendar_zone(&prepared.calendar_zone);
         Ok(prepared)
@@ -1410,6 +1671,10 @@ impl ShellState {
     fn calendar_view(&self) -> Option<Arc<CalendarView>> {
         if self.demo_enabled {
             return None;
+        }
+        #[cfg(test)]
+        if let Some(view) = &self.calendar_view_override {
+            return Some(view.clone());
         }
         self.calendar.as_ref()?.view()
     }
@@ -1466,6 +1731,15 @@ impl ShellState {
     fn calendar_tick(&self) {
         if let Some(calendar) = &self.calendar {
             calendar.tick();
+        }
+    }
+
+    /// Wake the calendar bridge: every outstanding answer (Yandex or Google,
+    /// including a token refresh) becomes stale and due accounts are scheduled
+    /// at once. A full mailbox is retried by the watchdog's wake_retry slot.
+    fn calendar_wake(&self) {
+        if let Some(calendar) = &self.calendar {
+            calendar.wake();
         }
     }
 
@@ -1584,9 +1858,25 @@ impl ShellState {
         self.adopt_view(prepared);
     }
 
+    /// Install one successfully presented rings-dialog preview: both the local
+    /// schedule draft and the calendar appearance draft become the shell's
+    /// truth for every renderer path until cancel or a confirmed save.
+    fn adopt_rings_preview(
+        &mut self,
+        draft: &ScheduleList,
+        calendar: Option<&CalendarAppearanceDraft>,
+        ring_order: &[String],
+        prepared: PreparedView,
+    ) {
+        self.calendar_appearance_draft = calendar.cloned();
+        self.preview_ring_order = Some(ring_order.to_vec());
+        self.adopt_preview(draft, prepared);
+    }
+
     /// Leave preview mode: the saved set is the only truth again.
     fn cancel_preview(&mut self) {
         self.preview = None;
+        self.preview_ring_order = None;
     }
 
     /// Render a fresh live dial for the separate hover preview at the target
@@ -2328,7 +2618,11 @@ thread_local! {
 /// not its hit rect; TTF_TRACK positions the tooltip explicitly at the cursor).
 fn calendar_tooltip_info(main: HWND, text: *mut u16) -> TTTOOLINFOW {
     TTTOOLINFOW {
-        cbSize: size_of::<TTTOOLINFOW>() as u32,
+        // NOT size_of::<TTTOOLINFOW>() (72 on x64): that includes the trailing
+        // lpReserved pointer and TTM_ADDTOOLW returns 0 for it. ComCtl32 wants
+        // the V2-sized structure (TTTOOLINFOW_V2_SIZE, 64 on x64) for add /
+        // update / track-activate / deactivate alike.
+        cbSize: TTTOOLINFOW_V2_SIZE as u32,
         uFlags: TTF_TRACK | TTF_ABSOLUTE,
         hwnd: main,
         uId: CALENDAR_TOOLTIP_TOOL_ID,
@@ -2469,6 +2763,7 @@ fn hide_calendar_tooltip(hwnd: HWND) {
         state.calendar_tooltip_scroll = 0;
         state.calendar_tooltip_position = None;
         state.calendar_tooltip_timer = false;
+        state.calendar_tooltip_pinned = false;
         (tip, visible, timer_running)
     })
     .unwrap_or((std::ptr::null_mut(), false, false));
@@ -2501,6 +2796,7 @@ fn destroy_calendar_tooltip() {
         state.calendar_tooltip_scroll = 0;
         state.calendar_tooltip_position = None;
         state.calendar_tooltip_timer = false;
+        state.calendar_tooltip_pinned = false;
         (tip, timer_running)
     });
     let _ = timer_running;
@@ -2713,26 +3009,121 @@ fn tooltip_now_for_frame(
     }
 }
 
+/// Pure routing of one tooltip refresh. A pinned card is never replaced or
+/// hidden by the pointer path: only an explicit forced refresh (new frame,
+/// timer tick) rebuilds it from its own anchored identity. Everything else is
+/// the old hover evaluation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TooltipRefreshPlan {
+    Hide,
+    FromAnchor,
+    Hover,
+    Nothing,
+}
+
+fn tooltip_refresh_plan(
+    ready: bool,
+    pinned: bool,
+    visible: bool,
+    force_rebuild: bool,
+    over_tooltip: bool,
+) -> TooltipRefreshPlan {
+    if !ready {
+        return TooltipRefreshPlan::Hide;
+    }
+    if pinned {
+        return if force_rebuild {
+            TooltipRefreshPlan::FromAnchor
+        } else {
+            TooltipRefreshPlan::Nothing
+        };
+    }
+    if visible && over_tooltip {
+        return if force_rebuild {
+            TooltipRefreshPlan::FromAnchor
+        } else {
+            TooltipRefreshPlan::Nothing
+        };
+    }
+    TooltipRefreshPlan::Hover
+}
+
+/// WM_MOUSELEAVE: a pinned card stays; the ordinary hover hides only after
+/// the pointer has left both the clock and its visible list.
+fn tooltip_mouseleave_hides(pinned: bool, inside_tooltip: bool) -> bool {
+    !pinned && !inside_tooltip
+}
+
+/// The pinned/anchored rebuild input: the CURRENT frame's layer found by its
+/// stable identity (never the old absolute layer index) and the same dial
+/// second. None when the layer/band or its active match vanished.
+fn tooltip_from_anchor_build(
+    state: &ShellState,
+) -> Option<(CalendarTooltip, CalendarLayerId, u32)> {
+    let frame = state.frame.as_ref()?;
+    let projection = frame.calendar.as_deref()?;
+    let anchor = state.calendar_tooltip_anchor.clone()?;
+    let dial_second = state.calendar_tooltip_second?;
+    let layer = projection.layers.iter().find(|layer| layer.id == anchor)?;
+    if frame.layout.band_for_layer(layer.layer_index).is_none() {
+        return None;
+    }
+    let now = tooltip_now_for_frame(state, frame, projection);
+    let content = tooltip::build_tooltip_for_layer_id(projection, &anchor, dial_second, now)?;
+    Some((content, anchor, dial_second))
+}
+
+/// Content of the tooltip built for one physical client point from the
+/// CURRENT displayed frame only (its layout, projection, verified week and
+/// dial second). None: gap, local ring, hidden/revoked layer or no match.
+struct TooltipAtPoint {
+    content: CalendarTooltip,
+    anchor: CalendarLayerId,
+    dial_second: u32,
+    same_anchor: bool,
+    scroll: usize,
+}
+
+fn tooltip_at_point_build(state: &ShellState, x: f32, y: f32) -> Option<TooltipAtPoint> {
+    let frame = state.frame.as_ref()?;
+    let projection = frame.calendar.as_deref()?;
+    if frame.presentation.width == 0 || frame.presentation.height != frame.presentation.width {
+        return None;
+    }
+    let target = tooltip::target_at_physical(
+        &frame.layout,
+        frame.presentation.width,
+        projection,
+        x,
+        y,
+    )?;
+    let layer = projection.layer(target.layer_index)?;
+    let now = tooltip_now_for_frame(state, frame, projection);
+    let content = tooltip::build_tooltip(projection, target.layer_index, target.dial_second, now)?;
+    let same_anchor = state.calendar_tooltip_visible
+        && state.calendar_tooltip_anchor.as_ref() == Some(&layer.id)
+        && state.calendar_tooltip_second == Some(target.dial_second);
+    let scroll = if same_anchor {
+        state.calendar_tooltip_scroll
+    } else {
+        0
+    };
+    Some(TooltipAtPoint {
+        content,
+        anchor: layer.id.clone(),
+        dial_second: target.dial_second,
+        same_anchor,
+        scroll,
+    })
+}
+
 /// Frame changed while the pointer is over our list (or a frame refresh asked
 /// us to rebuild the anchored target): re-resolve the same collection by
 /// identity, never by the possibly shifted absolute layer index. A 401, 403,
 /// disconnection, hidden appearance or a new week without the layer removes the
 /// content and hides the tooltip without waiting for pointer movement.
 fn refresh_calendar_tooltip_from_anchor(hwnd: HWND) {
-    let built = with_state_mut(|state| -> Option<(CalendarTooltip, CalendarLayerId, u32)> {
-        let frame = state.frame.as_ref()?;
-        let projection = frame.calendar.as_deref()?;
-        let anchor = state.calendar_tooltip_anchor.clone()?;
-        let dial_second = state.calendar_tooltip_second?;
-        let layer = projection.layers.iter().find(|layer| layer.id == anchor)?;
-        if frame.layout.band_for_layer(layer.layer_index).is_none() {
-            return None;
-        }
-        let now = tooltip_now_for_frame(state, frame, projection);
-        let content = tooltip::build_tooltip_for_layer_id(projection, &anchor, dial_second, now)?;
-        Some((content, anchor, dial_second))
-    })
-    .flatten();
+    let built = with_state_mut(|state| tooltip_from_anchor_build(state)).flatten();
     let Some((content, anchor, dial_second)) = built else {
         hide_calendar_tooltip(hwnd);
         return;
@@ -2763,8 +3154,9 @@ fn refresh_calendar_tooltip(hwnd: HWND, force_rebuild: bool) {
     let ready = with_state_mut(|state| {
         !state.fatal && !state.minimized && !state.calendar_hidden && state.frame.is_some()
     })
-    .unwrap_or(false);
-    if !ready || unsafe { IsWindowVisible(hwnd) } == 0 {
+    .unwrap_or(false)
+        && unsafe { IsWindowVisible(hwnd) } != 0;
+    if !ready {
         hide_calendar_tooltip(hwnd);
         return;
     }
@@ -2772,12 +3164,22 @@ fn refresh_calendar_tooltip(hwnd: HWND, force_rebuild: bool) {
         hide_calendar_tooltip(hwnd);
         return;
     };
-    let visible = with_state_mut(|state| state.calendar_tooltip_visible).unwrap_or(false);
-    if visible && calendar_tooltip_point_inside(cursor) {
-        if force_rebuild {
-            refresh_calendar_tooltip_from_anchor(hwnd);
+    let (visible, pinned) = with_state_mut(|state| {
+        (state.calendar_tooltip_visible, state.calendar_tooltip_pinned)
+    })
+    .unwrap_or((false, false));
+    let over_tooltip = visible && calendar_tooltip_point_inside(cursor);
+    match tooltip_refresh_plan(ready, pinned, visible, force_rebuild, over_tooltip) {
+        TooltipRefreshPlan::Hide => {
+            hide_calendar_tooltip(hwnd);
+            return;
         }
-        return;
+        TooltipRefreshPlan::FromAnchor => {
+            refresh_calendar_tooltip_from_anchor(hwnd);
+            return;
+        }
+        TooltipRefreshPlan::Nothing => return,
+        TooltipRefreshPlan::Hover => {}
     }
     // A frame refresh can be forced while the mouse is still and another
     // window covers the clock: only the actually exposed clock may receive a
@@ -2808,29 +3210,19 @@ fn refresh_calendar_tooltip(hwnd: HWND, force_rebuild: bool) {
         hide_calendar_tooltip(hwnd);
         return;
     }
-    let built = with_state_mut(|state| -> Option<(CalendarTooltip, CalendarLayerId, u32, bool, usize)> {
-        let frame = state.frame.as_ref()?;
-        let projection = frame.calendar.as_deref()?;
-        if frame.presentation.width == 0 || frame.presentation.height != frame.presentation.width {
-            return None;
-        }
-        let target: TooltipTarget = tooltip::target_at_physical(
-            &frame.layout,
-            frame.presentation.width,
-            projection,
-            client.x as f32,
-            client.y as f32,
-        )?;
-        let layer = projection.layer(target.layer_index)?;
-        let now = tooltip_now_for_frame(state, frame, projection);
-        let content = tooltip::build_tooltip(projection, target.layer_index, target.dial_second, now)?;
-        let same_anchor = state.calendar_tooltip_visible
-            && state.calendar_tooltip_anchor.as_ref() == Some(&layer.id)
-            && state.calendar_tooltip_second == Some(target.dial_second);
-        let scroll = if same_anchor { state.calendar_tooltip_scroll } else { 0 };
-        Some((content, layer.id.clone(), target.dial_second, same_anchor, scroll))
+    let built = with_state_mut(|state| {
+        tooltip_at_point_build(state, client.x as f32, client.y as f32)
     })
-    .flatten();
+    .flatten()
+    .map(|point| {
+        (
+            point.content,
+            point.anchor,
+            point.dial_second,
+            point.same_anchor,
+            point.scroll,
+        )
+    });
     let Some((content, anchor, dial_second, same_anchor, previous_scroll)) = built else {
         hide_calendar_tooltip(hwnd);
         return;
@@ -2855,6 +3247,55 @@ fn refresh_calendar_tooltip(hwnd: HWND, force_rebuild: bool) {
             position,
         ),
         Err(_) => hide_calendar_tooltip(hwnd),
+    }
+}
+
+/// Left click: show and pin the EXISTING calendar tooltip for an active
+/// calendar segment at the clicked physical client point (WM_LBUTTONDOWN
+/// lparam). Content comes only from the currently displayed PublishedView
+/// (layout, projection, verified week, dial second, same-frame now) — never a
+/// new request or another frame. True: a target existed and the single
+/// tooltip now shows it pinned. False: gap, local ring, hidden/revoked layer,
+/// no match or a show error — the caller keeps the old hide + drag path.
+fn pin_calendar_tooltip_at(hwnd: HWND, client_x: i32, client_y: i32) -> bool {
+    let built = with_state_mut(|state| {
+        tooltip_at_point_build(state, client_x as f32, client_y as f32)
+    })
+    .flatten();
+    let Some(built) = built else {
+        return false;
+    };
+    let scroll = built.content.clamp_scroll(built.scroll);
+    let text = built.content.text(scroll);
+    let place_at = if built.same_anchor {
+        None
+    } else {
+        let mut point = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
+            return false;
+        }
+        Some(calendar_tooltip_position_near(hwnd, point))
+    };
+    match calendar_tooltip_show_text(hwnd, &text, place_at) {
+        Ok(position) => {
+            calendar_tooltip_installed(
+                hwnd,
+                built.content,
+                built.anchor,
+                built.dial_second,
+                scroll,
+                position,
+            );
+            with_state_mut(|state| state.calendar_tooltip_pinned = true);
+            true
+        }
+        Err(_) => {
+            hide_calendar_tooltip(hwnd);
+            false
+        }
     }
 }
 
@@ -2892,7 +3333,7 @@ fn calendar_tooltip_wheel(hwnd: HWND, delta: i32) {
 /// tooltip window (always, so its list keeps working), and — crucially — at
 /// the original calendar band under the pointer when a next/previous page
 /// exists in the requested direction. That lets the user reach matches 7+
-/// without crossing the 16/20-DIP gap or the 1–8-px band boundary. Everywhere
+/// without crossing the 16/20-DIP gap or the 1–16-px band boundary. Everywhere
 /// else `wheel_route` returns Zoom, preserving the ordinary clock wheel.
 fn calendar_tooltip_wheel_should_scroll(hwnd: HWND, delta: i32) -> bool {
     if delta == 0 {
@@ -3980,6 +4421,20 @@ fn show_context_menu(hwnd: HWND) {
                 DestroyMenu(menu);
                 return;
             }
+            // T-007: the same account manager is also reachable as
+            // «Календари → Подключить Google…»; no Google password field exists.
+            let google_text = wide("Подключить Google…");
+            if AppendMenuW(
+                calendars_menu,
+                MF_STRING,
+                MENU_GOOGLE_CONNECT,
+                google_text.as_ptr(),
+            ) == 0
+            {
+                DestroyMenu(calendars_menu);
+                DestroyMenu(menu);
+                return;
+            }
             let calendars_text = wide("Календари");
             if AppendMenuW(
                 menu,
@@ -4012,7 +4467,32 @@ fn show_context_menu(hwnd: HWND) {
         );
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
-        match command as usize {
+        let command = command as usize;
+        // The calendar submenu has its own two commands: the route (never a
+        // menu-id coincidence with the schedules dialog) decides the dialog
+        // page and whether the explicit browser sign-in is started.
+        if let Some(route) = calendar_menu_route(command) {
+            match route {
+                CalendarMenuRoute::YandexPage => {
+                    // «Календари → Подключить Яндекс…»: the Yandex page of
+                    // the one manager (an already-open window switches too).
+                    if let Err(error) =
+                        calendar_dialog::open_page(hwnd, calendar_dialog::CalendarPage::Yandex)
+                    {
+                        report_error(&format!("Не удалось открыть окно календарей: {error}"));
+                    }
+                }
+                CalendarMenuRoute::GooglePageAndLogin => {
+                    // The Google menu entry opens the GOOGLE page and starts
+                    // the browser sign-in explicitly; no file is launched.
+                    if let Err(error) = calendar_dialog::open_and_start_google_login(hwnd) {
+                        report_error(&format!("Не удалось открыть окно календарей: {error}"));
+                    }
+                }
+            }
+            return;
+        }
+        match command {
             MENU_WEEK_ARC => {
                 if let Err(error) = toggle_week_arc(hwnd) {
                     report_error(&format!(
@@ -4021,11 +4501,6 @@ fn show_context_menu(hwnd: HWND) {
                 }
             }
             MENU_SCHEDULES => open_schedules_dialog(hwnd),
-            MENU_CALENDAR_CONNECT => {
-                if let Err(error) = calendar_dialog::open(hwnd) {
-                    report_error(&format!("Не удалось открыть окно календарей: {error}"));
-                }
-            }
             MENU_EXIT => {
                 // Same synchronous cut as WM_CLOSE, before DestroyWindow.
                 with_state_mut(|state| state.close_calendar());
@@ -4037,6 +4512,25 @@ fn show_context_menu(hwnd: HWND) {
 }
 
 // ---- T-009 appearance preview ----------------------------------------------
+
+/// Shared validation of a complete calendar appearance draft: the shared
+/// gap/weekdays and every per-calendar style. Messages are safe categories.
+fn validate_calendar_appearance_draft(draft: &CalendarAppearanceDraft) -> Result<(), String> {
+    if let Err(error) = draft.appearance.validate() {
+        return Err(format!("Оформление не применено: {error}."));
+    }
+    for row in &draft.collections {
+        if let Err(error) = row.style.validate() {
+            return Err(format!("Оформление не применено: {error}."));
+        }
+    }
+    for row in &draft.google_collections {
+        if let Err(error) = row.style.validate() {
+            return Err(format!("Оформление не применено: {error}."));
+        }
+    }
+    Ok(())
+}
 
 fn explain_appearance_preview_error(error: String) -> String {
     if error.contains("layout overflow") {
@@ -4059,19 +4553,14 @@ pub(crate) fn preview_calendar_appearance(
     if !with_state_mut(|state| !state.demo_enabled).unwrap_or(false) {
         return Err("В режиме --demo оформление календарей недоступно".to_owned());
     }
-    if let Err(error) = draft.appearance.validate() {
-        return Err(format!("Оформление не применено: {error}."));
-    }
-    for row in &draft.collections {
-        if let Err(error) = row.style.validate() {
-            return Err(format!("Оформление не применено: {error}."));
-        }
-    }
+    validate_calendar_appearance_draft(draft)?;
     let staged = with_state_mut(|state| {
+        let ring_order = state.effective_ring_order().to_vec();
         state.prepare_view_for_with_appearance(
             state.active_list(),
             state.diameter_logical_px,
             Some(draft),
+            &ring_order,
         )
     });
     let prepared = match staged {
@@ -4114,6 +4603,76 @@ pub(crate) fn preview_calendar_appearance(
     Ok(())
 }
 
+/// Validate and prepare the candidate frame for one local+calendar preview.
+/// The fresh coordinator view is read through the ordinary
+/// prepare_view_for_with_appearance path; both drafts stay dialog-owned and
+/// are installed together only after a successful present.
+fn prepare_rings_preview(
+    state: &ShellState,
+    draft: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    ring_order: &[String],
+) -> Result<PreparedView, String> {
+    draft.validate().map_err(|error| error.to_string())?;
+    if let Some(calendar) = calendar {
+        validate_calendar_appearance_draft(calendar)?;
+    }
+    state.prepare_view_for_with_appearance(draft, state.diameter_logical_px, calendar, ring_order)
+}
+
+/// The ONE preview path of the «Расписания…» dialog: a local schedule draft
+/// plus (optional) calendar appearance draft go into one Paper frame. Both
+/// drafts are stored in ShellState on success, so later frames, thumbnails and
+/// the tooltip see exactly this variant. Validation/prepare/timer/present
+/// errors install nothing: the previously accepted drafts and frame remain.
+pub(crate) fn preview_rings_with_appearance(
+    owner: HWND,
+    draft: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    ring_order: Option<&[String]>,
+) -> Result<(), String> {
+    if !with_state_mut(|state| !state.demo_enabled).unwrap_or(false) {
+        return Err("В режиме --demo расписания отключены".to_owned());
+    }
+    let staged = with_state_mut(|state| {
+        let effective = ring_order
+            .map(|order| order.to_vec())
+            .unwrap_or_else(|| state.effective_ring_order().to_vec());
+        (prepare_rings_preview(state, draft, calendar, &effective), effective)
+    });
+    let (prepared, effective_order) = match staged {
+        None => return Err("window state is unavailable".to_owned()),
+        Some((Ok(prepared), effective)) => (prepared, effective),
+        Some((Err(error), _)) => {
+            hide_calendar_tooltip(owner);
+            return Err(error);
+        }
+    };
+    let shows_calendar = prepared.shows_calendar();
+    let delay = prepared.delay;
+    if unsafe { SetTimer(owner, TIMER_MINUTE, delay_millis(delay), None) } == 0 {
+        return Err(format!(
+            "Не удалось подготовить минутный таймер для предпросмотра: SetTimer failed (GetLastError={})",
+            unsafe { GetLastError() }
+        ));
+    }
+    if let Err(error) = present_layered(owner, &prepared.presentation) {
+        calendar_surface_failure(owner);
+        return Err(error);
+    }
+    let installed = with_state_mut(move |state| {
+        state.note_surface_presented(shows_calendar);
+        state.adopt_rings_preview(draft, calendar, &effective_order, prepared);
+    });
+    if installed.is_none() {
+        return Err("window state disappeared during the preview".to_owned());
+    }
+    let _ = unsafe { DwmInvalidateIconicBitmaps(owner) };
+    refresh_visible_hover_preview();
+    refresh_calendar_tooltip(owner, true);
+    Ok(())
+}
+
 /// Cancel/confirm: drop ONLY the appearance draft and redraw the saved
 /// appearance from the current immutable view. Network results, subscriptions,
 /// login state and the coordinator view are untouched.
@@ -4137,6 +4696,9 @@ pub(crate) fn drop_calendar_appearance_preview() {
 //   OUTPUTS: { Result<(), String> - Err explains a validation/render/present failure; on Err the working frame and list stay }
 //   SIDE_EFFECTS: on success adopts the draft as the live preview, updates the layered frame and metadata, rearms the minute timer; no disk writes
 // END_CONTRACT: preview_rings
+/// Legacy local-only wrapper kept for the demo-refusal test; the dialog now
+/// previews through preview_rings_with_appearance with both drafts explicit.
+#[allow(dead_code)]
 pub(crate) fn preview_rings(owner: HWND, draft: &ScheduleList) -> Result<(), String> {
     if !with_state_mut(|state| !state.demo_enabled).unwrap_or(false) {
         return Err("В режиме --demo расписания отключены".to_owned());
@@ -4197,6 +4759,7 @@ pub(crate) fn commit_rings(_owner: HWND, draft: &ScheduleList) -> Result<(), Str
     let installed = with_state_mut(|state| {
         state.saved = draft.clone();
         state.preview = None;
+        state.preview_ring_order = None;
     });
     if installed.is_none() {
         return Err("window state disappeared while saving the schedule list".to_owned());
@@ -4207,6 +4770,233 @@ pub(crate) fn commit_rings(_owner: HWND, draft: &ScheduleList) -> Result<(), Str
         report_warning(&warning.message);
     }
     Ok(())
+}
+
+/// One edited Google draft row whose live session generation is no longer in
+/// the fresh view cannot be delivered by build_update (it is intentionally
+/// skipped there). The user must see that the edit was not saved instead of a
+/// silent success; a stale row without a style difference has nothing to save.
+fn stale_google_edit(draft: &CalendarAppearanceDraft, view: &CalendarView) -> bool {
+    draft.google_collections.iter().any(|row| {
+        let crate::calendar_sync::identity::CalendarAccountKey::Google(account) =
+            &row.target.session.account
+        else {
+            return false;
+        };
+        let current = view.google_account(account).map(|view| view.calendar_session());
+        if current
+            .as_ref()
+            .is_some_and(|live| row.target.is_current(live))
+        {
+            return false;
+        }
+        let current_visible = view.google_account(account).and_then(|account| {
+            account
+                .calendars
+                .iter()
+                .find(|calendar| calendar.collection_key(&account.account) == row.target.collection)
+                .map(|calendar| calendar.visible)
+        });
+        view.style_for_key(&row.target.collection) != row.style
+            || current_visible.is_some_and(|visible| visible != row.visible)
+    })
+}
+
+/// Build the one atomic appearance update from a fresh view: per-calendar
+/// visibility/colour/thickness changes and the shared appearance. A
+/// fresh process-unique request id is assigned only when there is something to
+/// save. Errors are safe Russian explanations, never payloads.
+fn prepare_calendar_appearance_update(
+    draft: &CalendarAppearanceDraft,
+    view: &CalendarView,
+) -> Result<Option<AppearanceUpdate>, String> {
+    if stale_google_edit(draft, view) {
+        return Err(
+            "Сеанс Google устарел: закройте и снова откройте «Расписания…», затем повторите изменение."
+                .to_owned(),
+        );
+    }
+    let mut update = draft.build_update(view);
+    // build_update walks only identities present in the fresh view. An edited
+    // draft row whose identity vanished (removed calendar/profile, reconnected
+    // profile id, old Google generation) would be silently skipped: its style
+    // differs from the fresh view, yet it is not in the update. That is an
+    // error, never a silent success or a no-op.
+    if has_unapplied_calendar_style(draft, view, &update) {
+        return Err(
+            "Список календарей изменился, пока окно было открыто: изменённый стиль не может быть применён. Закройте и снова откройте «Расписания…»."
+                .to_owned(),
+        );
+    }
+    // The unified rings dialog owns every ring appearance edit: visibility,
+    // colour, thickness, shared gap and weekdays all go through this one
+    // atomic update. Nothing to save only when neither collections nor the
+    // shared appearance differ from the fresh view.
+    if update.has_no_collection_changes() && update.appearance == view.appearance {
+        return Ok(None);
+    }
+    update.request = next_appearance_request();
+    Ok(Some(update))
+}
+
+/// True when a draft row's style differs from the style the fresh view would
+/// apply to that exact identity, yet the built update does not carry it.
+/// `build_update` only walks identities present in the fresh view, so a
+/// vanished Yandex collection/profile or a vanished/stale Google calendar
+/// would otherwise be dropped silently and reported as "nothing to save".
+fn has_unapplied_calendar_style(
+    draft: &CalendarAppearanceDraft,
+    view: &CalendarView,
+    update: &AppearanceUpdate,
+) -> bool {
+    for row in &draft.collections {
+        let live = view
+            .profiles
+            .iter()
+            .find(|profile| {
+                profile.profile == row.profile
+                    && profile.key == row.key
+                    && profile.principal == row.principal
+            })
+            .and_then(|profile| {
+                profile
+                    .collections
+                    .iter()
+                    .find(|collection| collection.href == row.href)
+                    .map(|collection| (view.style_for(profile, collection), collection.visible))
+            });
+        match live {
+            // The identity is present: both style and visibility must match.
+            Some((live_style, live_visible))
+                if live_style == row.style && live_visible == row.visible =>
+            {
+                continue;
+            }
+            // A vanished identity with the unchanged default style is the old
+            // "nothing to save" situation (the style-only rule, no false error).
+            None if row.style == crate::calendar_sync::appearance::CalendarStyle::default() => continue,
+            _ => {}
+        }
+        let applied = update.collections.iter().any(|change| {
+            Some(change.profile) == row.profile
+                && change.principal == row.principal
+                && change.href == row.href
+                && change.style == row.style
+                && change.visible == row.visible
+        });
+        if !applied {
+            return true;
+        }
+    }
+    for row in &draft.google_collections {
+        let live_visible = view.google_accounts.iter().find_map(|account| {
+            account
+                .calendars
+                .iter()
+                .find(|calendar| calendar.collection_key(&account.account) == row.target.collection)
+                .map(|calendar| calendar.visible)
+        });
+        let live_style = view.style_for_key(&row.target.collection);
+        match live_visible {
+            Some(visible) if visible == row.visible && live_style == row.style => continue,
+            None if live_style == row.style => continue,
+            _ => {}
+        }
+        let applied = update.google_collections.iter().any(|change| {
+            change.target == row.target
+                && change.style == row.style
+                && change.visible == row.visible
+        });
+        if !applied {
+            return true;
+        }
+    }
+    false
+}
+
+/// Queue the calendar appearance part of «Расписания…» on a FRESH view of the
+/// same coordinator. Ok(None) means there is nothing to save; Ok(Some(request))
+/// is only a queued command — success needs the receipt of this exact id.
+pub(crate) fn rings_calendar_apply_start(
+    draft: &CalendarAppearanceDraft,
+) -> Result<Option<u64>, String> {
+    let (coordinator, view) = with_state_mut(|state| {
+        let coordinator = state
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.coordinator());
+        let view = coordinator.as_ref().map(|coordinator| coordinator.view());
+        (coordinator, view)
+    })
+    .unwrap_or((None, None));
+    let coordinator =
+        coordinator.ok_or_else(|| "Календари ещё запускаются или недоступны.".to_owned())?;
+    let view = view.ok_or_else(|| "Календари ещё запускаются или недоступны.".to_owned())?;
+    let Some(update) = prepare_calendar_appearance_update(draft, &view)? else {
+        return Ok(None);
+    };
+    let request = update.request;
+    match coordinator.set_appearance(update) {
+        Ok(()) => Ok(Some(request)),
+        Err(rejected) => Err(format!(
+            "Не удалось запросить сохранение оформления: {}",
+            crate::calendar_dialog::rejection_text(rejected)
+        )),
+    }
+}
+
+/// The receipt of exactly this request id, or None while it has not arrived.
+/// A receipt with another id is never ours and never confirms ours.
+fn appearance_receipt_result(view: &CalendarView, request: u64) -> Option<Result<(), String>> {
+    view.appearance_receipt
+        .as_ref()
+        .filter(|receipt| receipt.request == request)
+        .map(|receipt| receipt.outcome.clone())
+}
+
+/// Poll the current immutable view for the receipt of our exact appearance
+/// request. Some(Err) is a refusal (vault, stale Google session, ...) that the
+/// dialog shows as an error; it is never a success.
+pub(crate) fn rings_calendar_apply_receipt(request: u64) -> Option<Result<(), String>> {
+    with_state_mut(|state| {
+        let view = state.calendar_view()?;
+        appearance_receipt_result(&view, request)
+    })
+    .flatten()
+}
+
+/// Save the local list through the existing path only when it differs from the
+/// saved one. Returns whether a write was made; no extra write for no change.
+pub(crate) fn commit_rings_if_changed(owner: HWND, draft: &ScheduleList) -> Result<bool, String> {
+    let changed = with_state_mut(|state| state.saved != *draft)
+        .ok_or_else(|| "window state is unavailable".to_owned())?;
+    if changed {
+        commit_rings(owner, draft)?;
+    }
+    Ok(changed)
+}
+
+/// Persist the dialog's unified ring order after Apply. The tokens are opaque
+/// stable identities; only a confirmed write changes ShellState.ring_order.
+pub(crate) fn commit_ring_order_if_changed(order: &[String]) -> Result<bool, String> {
+    if !with_state_mut(|state| !state.demo_enabled).unwrap_or(false) {
+        return Err("В режиме --demo порядок колец недоступен".to_owned());
+    }
+    let (same, storage) = with_state_mut(|state| (state.ring_order == order, state.storage.clone()))
+        .ok_or_else(|| "window state is unavailable".to_owned())?;
+    if same {
+        return Ok(false);
+    }
+    let storage = storage.ok_or_else(|| "window state is unavailable".to_owned())?;
+    storage.save_ring_order(order).map_err(|error| error.to_string())?;
+    let installed = with_state_mut(|state| {
+        state.ring_order = order.to_vec();
+        state.preview_ring_order = None;
+    });
+    if installed.is_none() {
+        return Err("window state disappeared while saving the ring order".to_owned());
+    }
+    Ok(true)
 }
 
 /// Compute per-index warnings for the saved list at the current local week and
@@ -4237,10 +5027,22 @@ fn open_schedules_dialog(hwnd: HWND) {
     else {
         return;
     };
-    let outcome = rings_dialog::show(hwnd, list, warnings);
-    // Applied, cancelled, closed or failed dialog: the saved list is the only
-    // truth now. Cancel also restores the working picture, never a draft.
+    // The modeless «Календари» window owns its own appearance draft. It must
+    // not stay open (and keep a second, independent draft) while the modal
+    // schedule editor edits the same styles: close it through its own path
+    // (WM_NCDESTROY drops its preview), then drop any leftover shell draft and
+    // redraw the saved view before opening the modal dialog.
+    calendar_dialog::close();
+    drop_calendar_appearance_preview();
+    do_refresh(hwnd);
+
+    let calendar_view = with_state_mut(|state| state.calendar_view()).flatten();
+    let ring_order = with_state_mut(|state| state.ring_order.clone()).unwrap_or_default();
+    let outcome = rings_dialog::show(hwnd, list, warnings, calendar_view, ring_order);
+    // Applied, cancelled, closed or failed dialog: the saved list and saved
+    // calendar view are the only truth now. Both preview drafts are dropped.
     let _ = with_state_mut(|state| state.cancel_preview());
+    drop_calendar_appearance_preview();
     do_refresh(hwnd);
     if let Err(error) = outcome {
         report_error(&format!("Не удалось открыть окно расписаний: {error}"));
@@ -4316,8 +5118,11 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_POWERBROADCAST => {
             if let Some(result) = resume_result_code(wparam) {
-                with_state_mut(|state| state.invalidate_calendar_zone());
-                with_state_mut(|state| state.calendar_tick());
+                with_state_mut(|state| {
+                    state.invalidate_calendar_zone();
+                    state.calendar_wake();
+                    state.calendar_tick();
+                });
                 do_refresh(hwnd);
                 result
             } else {
@@ -4326,8 +5131,13 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TIMECHANGE | WM_SETTINGCHANGE => {
             if is_clock_refresh_message(msg, wparam) {
-                with_state_mut(|state| state.invalidate_calendar_zone());
-                with_state_mut(|state| state.calendar_tick());
+                // The zone is re-verified by the refresh; wake invalidates
+                // outstanding answers even when the zone version is unchanged.
+                with_state_mut(|state| {
+                    state.invalidate_calendar_zone();
+                    state.calendar_wake();
+                    state.calendar_tick();
+                });
                 do_refresh(hwnd);
             }
             0
@@ -4362,6 +5172,24 @@ unsafe extern "system" fn wnd_proc(
             on_size(hwnd, wparam);
             0
         }
+        WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
+            // Esc with window focus closes the pinned card. Without a pin the
+            // message keeps its previous default handling.
+            if with_state_mut(|state| state.calendar_tooltip_pinned).unwrap_or(false) {
+                hide_calendar_tooltip(hwnd);
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_KILLFOCUS => {
+            // Losing window focus closes only a pinned card; the ordinary
+            // hover tooltip keeps its old pointer-driven lifetime.
+            if with_state_mut(|state| state.calendar_tooltip_pinned).unwrap_or(false) {
+                hide_calendar_tooltip(hwnd);
+            }
+            0
+        }
         WM_MOUSEWHEEL => {
             handle_wheel(hwnd, wparam);
             0
@@ -4382,9 +5210,11 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSELEAVE => {
             // Leaving onto the tooltip list is not a dismissal: the poll
-            // timer and the wheel path keep the anchored list alive.
+            // timer and the wheel path keep the anchored list alive. A pinned
+            // card (left click) must survive any pointer leave.
+            let pinned = with_state_mut(|state| state.calendar_tooltip_pinned).unwrap_or(false);
             let inside_tooltip = cursor_screen_point().is_some_and(calendar_tooltip_point_inside);
-            if !inside_tooltip {
+            if tooltip_mouseleave_hides(pinned, inside_tooltip) {
                 hide_calendar_tooltip(hwnd);
             }
             0
@@ -4402,6 +5232,17 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_LBUTTONDOWN => {
+            // Physical client coordinates of THIS click (never the current
+            // cursor and never the keyboard selection): the same displayed
+            // layout/projection decides whether an active segment was hit.
+            let x = (lparam & 0xffff) as u16 as i16 as i32;
+            let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
+            if pin_calendar_tooltip_at(hwnd, x, y) {
+                // A calendar event is under the click: the existing tooltip
+                // shows it and is pinned; the window must not be dragged.
+                return 0;
+            }
+            // No calendar event at this point: the old hide + drag path.
             // The window is layered and alpha-hit-tested: only its visible area
             // receives this message. Release the state borrow before the modal
             // drag loop (SendMessage re-enters this WndProc).
@@ -4692,6 +5533,14 @@ fn run_window(launch: LaunchOptions) -> Result<i32, String> {
     let (saved, storage, load_warning) = load_initial_schedules(launch.options.demo)?;
     let (show_week_arc, week_arc_warning) =
         load_initial_week_arc(launch.options.demo, storage.as_ref());
+    let ring_order = if launch.options.demo {
+        Vec::new()
+    } else {
+        storage
+            .as_ref()
+            .and_then(|storage| storage.load_ring_order().ok())
+            .unwrap_or_default()
+    };
     let calendar = start_calendar_bridge(launch.options.demo);
     let state = ShellState {
         source,
@@ -4710,9 +5559,13 @@ fn run_window(launch: LaunchOptions) -> Result<i32, String> {
         zone_warning_active: false,
         warnings: Vec::new(),
         calendar_appearance_draft: None,
+        ring_order,
+        preview_ring_order: None,
         calendar_zone: CalendarZoneCache::new(),
         calendar_zone_state: None,
         calendar,
+        #[cfg(test)]
+        calendar_view_override: None,
         calendar_hidden: false,
         surface_has_calendar: false,
         calendar_handled_version: 0,
@@ -4736,6 +5589,7 @@ fn run_window(launch: LaunchOptions) -> Result<i32, String> {
         calendar_tooltip_scroll: 0,
         calendar_tooltip_position: None,
         calendar_tooltip_timer: false,
+        calendar_tooltip_pinned: false,
         fatal: false,
         exit_code: 0,
     };
@@ -5393,9 +6247,13 @@ mod tests {
             zone_warning_active: false,
             warnings: Vec::new(),
             calendar_appearance_draft: None,
+            ring_order: Vec::new(),
+            preview_ring_order: None,
             calendar_zone: CalendarZoneCache::new(),
             calendar_zone_state: None,
             calendar: None,
+            #[cfg(test)]
+            calendar_view_override: None,
             calendar_hidden: false,
             surface_has_calendar: false,
             calendar_handled_version: 0,
@@ -5419,6 +6277,7 @@ mod tests {
             calendar_tooltip_scroll: 0,
             calendar_tooltip_position: None,
             calendar_tooltip_timer: false,
+            calendar_tooltip_pinned: false,
             fatal: false,
             exit_code: 0,
         }
@@ -6199,6 +7058,7 @@ mod tests {
                     snapshot,
                 }],
             }],
+            google_accounts: Vec::new(),
             notice: None,
         }
     }
@@ -6854,6 +7714,7 @@ mod tests {
         state.calendar_appearance_draft = Some(CalendarAppearanceDraft {
             appearance: CalendarAppearance { gap: 8, weekdays: WeekdaysPlacement::Outside },
             collections: Vec::new(),
+            google_collections: Vec::new(),
         });
         let main = state.prepare_view().unwrap();
         // gap 8: 640 + 2 * (4 + 4 + 8) + 2 * 64 = 800.
@@ -6888,11 +7749,15 @@ mod tests {
         let view = calendar_view_fixture(7, &zone, id, true, true);
         // A style entry of another principal never matches the same href/id.
         let mut stale = view.clone();
-        stale.styles.push(crate::calendar_sync::appearance::CalendarStyleView {
-            profile: id,
-            principal: url::Url::parse("https://caldav.yandex.ru/principals/other%40example.test/")
+        let stale_key = crate::calendar_sync::identity::YandexCollectionKey::new(
+            view.profiles[0].key.clone(),
+            url::Url::parse("https://caldav.yandex.ru/principals/other%40example.test/")
                 .unwrap(),
-            href: view.profiles[0].collections[0].href.clone(),
+            view.profiles[0].collections[0].href.clone(),
+        )
+        .unwrap();
+        stale.styles.push(crate::calendar_sync::appearance::CalendarStyleView {
+            key: crate::calendar_sync::identity::CalendarCollectionKey::Yandex(stale_key),
             style: CalendarStyle::new([1, 2, 3], 8),
         });
         assert_eq!(
@@ -6965,6 +7830,7 @@ mod tests {
         let draft = CalendarAppearanceDraft {
             appearance: CalendarAppearance { gap: 8, weekdays: WeekdaysPlacement::Outside },
             collections: Vec::new(),
+            google_collections: Vec::new(),
         };
         let error = preview_calendar_appearance(std::ptr::null_mut(), &draft).unwrap_err();
         assert!(error.contains("не помещается"), "{error}");
@@ -6993,6 +7859,7 @@ mod tests {
         let draft = CalendarAppearanceDraft {
             appearance: CalendarAppearance { gap: 8, weekdays: WeekdaysPlacement::Outside },
             collections: Vec::new(),
+            google_collections: Vec::new(),
         };
         // An invalid HWND makes SetTimer fail. The timer must be attempted
         // BEFORE present/adopt, so the Err truthfully means "not shown": the
@@ -7010,5 +7877,1595 @@ mod tests {
         WINDOW_STATE.with(|cell| {
             let _ = cell.borrow_mut().take();
         });
+    }
+
+    // ---- T-006: one frame for mixed Yandex/Google rings ----
+
+    use crate::calendar_sync::appearance::CalendarStyleView;
+    use crate::calendar_sync::coordinator::{
+        GoogleAccountView, GoogleCalendarView, GoogleDatedInstance, GoogleInstanceTime,
+    };
+    use crate::calendar_sync::google_store::GoogleAuthState;
+    use crate::calendar_sync::identity::{
+        CalendarCollectionKey, GoogleAccountKey, GoogleCalendarId, GoogleCalendarKey, GoogleEventId,
+        GoogleSub, SessionGeneration, YandexCollectionKey,
+    };
+
+    fn t006_yandex_principal() -> url::Url {
+        url::Url::parse("https://caldav.yandex.ru/principals/alice%40example.test/").unwrap()
+    }
+
+    /// Synthetic CalendarView from T-001: the first half of the thicknesses are
+    /// Yandex rings, the rest Google rings of one account. No background sync.
+    fn t006_mixed_view(zone: &CalendarZone, thicknesses: &[u8]) -> CalendarView {
+        let id = calendar_test_profile_id();
+        let week = *zone.calendar_week();
+        let split = (thicknesses.len() + 1) / 2;
+        let mut styles = Vec::new();
+        let mut collections = Vec::new();
+        for (index, thickness) in thicknesses.iter().enumerate().take(split) {
+            let href = url::Url::parse(&format!(
+                "https://caldav.yandex.ru/calendars/alice%40example.test/ring{index}/"
+            ))
+            .unwrap();
+            let color = [(10 + index * 17) as u8, 20, 30];
+            styles.push(CalendarStyleView {
+                key: CalendarCollectionKey::Yandex(
+                    YandexCollectionKey::new(
+                        ProfileKey::yandex("alice@example.test"),
+                        t006_yandex_principal(),
+                        href.clone(),
+                    )
+                    .unwrap(),
+                ),
+                style: CalendarStyle::new(color, *thickness),
+            });
+            collections.push(CollectionView {
+                href,
+                display_name: Some(format!("Кольцо {index}")),
+                selected: true,
+                visible: true,
+                forbidden: false,
+                status: CollectionStatus::Ready,
+                last_attempt_at: None,
+                last_success_at: None,
+                last_success_age: None,
+                error: None,
+                next_attempt_at: None,
+                snapshot: Some(SnapshotView {
+                    fetched_at: std::time::UNIX_EPOCH,
+                    events: Arc::from(vec![calendar_event_fixture()]),
+                }),
+            });
+        }
+        let profiles = if split > 0 {
+            vec![ProfileView {
+                key: ProfileKey::yandex("alice@example.test"),
+                profile: Some(id),
+                principal: Some(t006_yandex_principal()),
+                paused: false,
+                interval_minutes: 5,
+                deleting: false,
+                authorized: true,
+                recovering: false,
+                in_flight: false,
+                next_refresh_at: None,
+                retry_after_until: None,
+                last_attempt_at: None,
+                last_error: None,
+                storage_error: None,
+                collections,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        let google_account = GoogleAccountKey::new(GoogleSub::new("t006-sub").unwrap());
+        let mut calendars = Vec::new();
+        for (offset, thickness) in thicknesses.iter().enumerate().skip(split) {
+            let calendar_id = GoogleCalendarId::new(format!("t006-cal-{offset}")).unwrap();
+            let color = [(10 + offset * 17) as u8, 20, 30];
+            styles.push(CalendarStyleView {
+                key: CalendarCollectionKey::Google(GoogleCalendarKey::new(
+                    google_account.clone(),
+                    calendar_id.clone(),
+                )),
+                style: CalendarStyle::new(color, *thickness),
+            });
+            calendars.push(GoogleCalendarView {
+                calendar_id,
+                display_name: Some(format!("Google {offset}")),
+                primary: false,
+                selected: true,
+                visible: true,
+                week: Some(week),
+                instances: Arc::from(vec![GoogleDatedInstance {
+                    event_id: GoogleEventId::new(format!("t006-event-{offset}")).unwrap(),
+                    title: format!("Google {offset}"),
+                    location: None,
+                    time: GoogleInstanceTime::Utc {
+                        start: Utc.with_ymd_and_hms(2026, 12, 28, 6, 0, 0).single().unwrap(),
+                        end: Utc.with_ymd_and_hms(2026, 12, 28, 7, 0, 0).single().unwrap(),
+                    },
+                    transparent: false,
+                    tentative: false,
+                }]),
+                status: CollectionStatus::Ready,
+                last_attempt_at: None,
+                last_success_at: None,
+                last_success_age: None,
+                error: None,
+                next_attempt_at: None,
+            });
+        }
+        let google_accounts = if calendars.is_empty() {
+            Vec::new()
+        } else {
+            vec![GoogleAccountView {
+                account: google_account,
+                session: SessionGeneration::new(1),
+                calendars,
+                auth_state: GoogleAuthState::Active,
+                paused: false,
+                interval_minutes: 5,
+                deleting: false,
+                in_flight: false,
+                last_attempt_at: None,
+                last_full_success: None,
+                last_full_success_age: None,
+                next_refresh_at: None,
+                retry_after_until: None,
+                error: None,
+                storage_error: None,
+            }]
+        };
+
+        CalendarView {
+            version: 21,
+            sampled_at: std::time::UNIX_EPOCH,
+            zone: Some(zone.clone()),
+            appearance: CalendarAppearance::default(),
+            styles,
+            appearance_receipt: None,
+            profiles,
+            google_accounts,
+            notice: None,
+        }
+    }
+
+    fn t006_expected_side(
+        base: f32,
+        thicknesses: &[u8],
+        gap: u8,
+        weekdays: WeekdaysPlacement,
+    ) -> f32 {
+        let n = thicknesses.len() as f32;
+        let sum: f32 = thicknesses.iter().map(|t| f32::from(*t)).sum();
+        let growth = sum + (n - 1.0).max(0.0) * f32::from(gap);
+        let field = if weekdays == WeekdaysPlacement::Outside { 128.0 } else { 0.0 };
+        base * (640.0 + 2.0 * growth + field) / 640.0
+    }
+
+    #[test]
+    fn t006_mixed_ring_frame_geometry_holds_across_counts_gaps_thicknesses_scales_and_placements() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let state = ring_state(ScheduleList::new(), UtcSource { local: local_time, utc });
+        let monday = local_monday_of(&local_time).unwrap();
+        let zone = moscow_calendar_zone(monday);
+        let thickness_sets: [&[u8]; 4] = [&[], &[8], &[1, 8, 4, 5], &[1, 2, 3, 4, 5, 6, 7, 8, 1, 2, 3, 4]];
+        for thicknesses in thickness_sets {
+            let view = t006_mixed_view(&zone, thicknesses);
+            for gap in [0u8, 2, 8] {
+                for weekdays in [WeekdaysPlacement::Inside, WeekdaysPlacement::Outside] {
+                    for base in [400.0_f32, 640.0, 800.0] {
+                        let appearance = CalendarAppearance { gap, weekdays };
+                        let prepared = prepare_view_with_appearance(
+                            &state.renderer,
+                            base,
+                            state.source.as_ref(),
+                            false,
+                            &state.saved,
+                            true,
+                            &state.calendar_zone,
+                            &MoscowZoneProbe,
+                            Some(&view),
+                            appearance,
+                            None,
+                        )
+                        .unwrap();
+                        let expected = t006_expected_side(base, thicknesses, gap, weekdays);
+                        assert!(
+                            (prepared.presentation.width as f32 - expected).abs() <= 1.0,
+                            "n={} gap={gap} {weekdays:?} base={base}: got {} expected {expected}",
+                            thicknesses.len(),
+                            prepared.presentation.width,
+                        );
+                        assert_eq!(prepared.presentation.width, prepared.presentation.height);
+                        assert_eq!(prepared.layout.gap, gap);
+                        assert_eq!(prepared.layout.weekdays, weekdays.paper());
+                        assert!((prepared.layout.scale - base / 640.0).abs() < 1e-4);
+
+                        // Constant centre and the pointer following the edge.
+                        let center = prepared.layout.center;
+                        assert!((center.x * 2.0 - expected).abs() < 0.01);
+                        assert!((center.y * 2.0 - expected).abs() < 0.01);
+                        let tip = prepared.layout.pointer.tip;
+                        let distance = ((tip.x - center.x).powi(2) + (tip.y - center.y).powi(2)).sqrt();
+                        assert!(
+                            (distance - prepared.layout.pointer_tip_radius).abs() < 0.01,
+                            "pointer tip must sit at pointer_tip_radius"
+                        );
+                        assert_eq!(prepared.layout.pointer.segments.len(), 2);
+
+                        // One shared stack: every mixed ring is a Paper band with
+                        // its own thickness and the layer index matches the projection.
+                        let projection = prepared.calendar.as_ref().expect("calendar projection");
+                        assert_eq!(projection.layers.len(), thicknesses.len());
+                        assert_eq!(projection.local_layer_count, 0);
+                        for (index, thickness) in thicknesses.iter().enumerate() {
+                            let layer = &projection.layers[index];
+                            assert_eq!(layer.layer_index, index);
+                            assert_eq!(layer.ring.thickness, *thickness);
+                            let band = prepared.layout.band_for_layer(index).expect("paper band");
+                            assert!(
+                                (band.thickness - f32::from(*thickness) * base / 640.0).abs() < 0.01
+                            );
+                            assert_eq!(band.layer_index, index);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn t006_hidden_middle_disabled_and_empty_rings_take_no_space_in_the_one_stack() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let state = ring_state(ScheduleList::new(), UtcSource { local: local_time, utc });
+        let monday = local_monday_of(&local_time).unwrap();
+        let zone = moscow_calendar_zone(monday);
+        let view = t006_mixed_view(&zone, &[2, 4, 6, 8]);
+        let preparation = |view: &CalendarView, show_week_arc: bool| {
+            prepare_view_with_appearance(
+                &state.renderer,
+                640.0,
+                state.source.as_ref(),
+                false,
+                &state.saved,
+                show_week_arc,
+                &state.calendar_zone,
+                &MoscowZoneProbe,
+                Some(view),
+                CalendarAppearance { gap: 2, weekdays: WeekdaysPlacement::Inside },
+                None,
+            )
+            .unwrap()
+        };
+
+        let all = preparation(&view, true);
+        assert_eq!(all.calendar.as_ref().unwrap().layers.len(), 4);
+        assert_eq!(all.presentation.width, 692);
+        assert_eq!(all.calendar.as_ref().unwrap().layers.iter().map(|l| l.layer_index).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+
+        // Hiding the middle ring closes the stack: no hole, no leftover gap.
+        let mut hidden = view.clone();
+        hidden.profiles[0].collections[1].visible = false;
+        let hidden_ready = preparation(&hidden, true);
+        let hidden_projection = hidden_ready.calendar.as_ref().unwrap();
+        assert_eq!(hidden_projection.layers.len(), 3);
+        assert_eq!(hidden_projection.layers.iter().map(|l| l.layer_index).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(hidden_projection.layers.iter().all(|layer| layer.id.yandex_calendar().map_or(true, |href| !href.as_str().contains("/ring1/"))));
+        assert_eq!(hidden_ready.presentation.width, 680);
+        assert!(hidden_ready.layout.band_for_layer(3).is_none());
+        // Hiding the middle Google ring of the same shared stack behaves the
+        // same way: remaining rings are adjacent, no separator is left.
+        let mut hidden_google = view.clone();
+        hidden_google.google_accounts[0].calendars[0].visible = false;
+        let hidden_google_ready = preparation(&hidden_google, true);
+        assert_eq!(hidden_google_ready.calendar.as_ref().unwrap().layers.len(), 3);
+        assert_eq!(hidden_google_ready.presentation.width, 676);
+
+        // Disabled (unsubscribed) and empty rings take no layer slot or space.
+        let mut reduced = view.clone();
+        reduced.profiles[0].collections[0].selected = false;
+        reduced.google_accounts[0].calendars[1].instances = Arc::from(Vec::new());
+        let reduced_ready = preparation(&reduced, true);
+        let reduced_projection = reduced_ready.calendar.as_ref().unwrap();
+        assert_eq!(reduced_projection.layers.len(), 2);
+        assert_eq!(reduced_ready.presentation.width, 664);
+
+        // The red week arc is independent of the ring stack: toggling it leaves
+        // size, centre, pointer and bars intact and changes pixels only by arc.
+        let off = preparation(&view, false);
+        assert_eq!(off.presentation.width, all.presentation.width);
+        assert_eq!(off.layout.center, all.layout.center);
+        assert_eq!(off.layout.pointer, all.layout.pointer);
+        assert_eq!(off.layout.rings, all.layout.rings);
+        assert_eq!(off.layout.pointer_tip_radius, all.layout.pointer_tip_radius);
+        assert_ne!(off.presentation.bgra, all.presentation.bgra);
+    }
+
+    #[test]
+    fn t006_overflow_keeps_the_previous_admissible_frame_and_revoked_google_data_stays_hidden() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let mut state = ring_state(ScheduleList::new(), UtcSource { local: local_time, utc });
+        let monday = local_monday_of(&local_time).unwrap();
+        let zone = moscow_calendar_zone(monday);
+        let view = t006_mixed_view(&zone, &[3, 5]);
+        let appearance = CalendarAppearance { gap: 2, weekdays: WeekdaysPlacement::Inside };
+        let prepared = prepare_view_with_appearance(
+            &state.renderer,
+            640.0,
+            state.source.as_ref(),
+            false,
+            &state.saved,
+            true,
+            &state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(&view),
+            appearance,
+            None,
+        )
+        .unwrap();
+        assert_eq!(prepared.calendar.as_ref().unwrap().layers.len(), 2);
+        state.adopt_view(prepared);
+        assert!(state.calendar_surface_at_risk());
+        assert_eq!(state.displayed_calendar().unwrap().layers.len(), 2);
+        let good_width = state.frame.as_ref().unwrap().presentation.width;
+
+        // A revoked Google account: even if a synthetic view still carried
+        // instances, the projection's admission gate hides them at once.
+        let mut revoked = view.clone();
+        revoked.google_accounts[0].auth_state = GoogleAuthState::LoginRequired;
+        let after_revoke = prepare_view_with_appearance(
+            &state.renderer,
+            640.0,
+            state.source.as_ref(),
+            false,
+            &state.saved,
+            true,
+            &state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(&revoked),
+            appearance,
+            None,
+        )
+        .unwrap();
+        assert_eq!(after_revoke.calendar.as_ref().unwrap().layers.len(), 1);
+        assert!(after_revoke.calendar.as_ref().unwrap().layers.iter().all(|layer| layer.id.provider() == crate::calendar_sync::identity::CalendarProvider::Yandex));
+        assert!(after_revoke.calendar.as_ref().unwrap().instances.iter().all(|i| i.event.title != "Google 1"));
+
+        // Overflow: the candidate cannot be rendered. The working frame and the
+        // working diameter stay exactly as they were; nothing is partially adopted.
+        let huge_thicknesses = vec![8u8; 500];
+        let huge = t006_mixed_view(&zone, &huge_thicknesses);
+        let overflow_appearance = CalendarAppearance { gap: 8, weekdays: WeekdaysPlacement::Inside };
+        let refused = prepare_view_with_appearance(
+            &state.renderer,
+            640.0,
+            state.source.as_ref(),
+            false,
+            &state.saved,
+            true,
+            &state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(&huge),
+            overflow_appearance,
+            None,
+        );
+        assert!(refused.is_err(), "500 thick rings must overflow the frame limit");
+        assert_eq!(state.frame.as_ref().unwrap().presentation.width, good_width);
+        assert_eq!(state.displayed_calendar().unwrap().layers.len(), 2);
+        assert_eq!(state.diameter_logical_px, 640.0);
+        assert!(state.calendar_surface_at_risk());
+
+        // The safe fallback after the overflowed revoked candidate is a frame
+        // without any calendar layer: the old (now revoked) Google ring cannot
+        // stay on screen through the failed frame.
+        let safe = state.prepare_safe_view().expect("safe frame without calendar");
+        assert!(safe.calendar.is_none());
+        assert!(safe.layout.rings.is_empty());
+        assert_eq!(safe.presentation.width, 640);
+        state.adopt_view(safe);
+        assert!(state.displayed_calendar().is_none());
+        assert!(state.displayed_band(0).is_none());
+        assert!(state.displayed_band(1).is_none());
+    }
+
+    // ---- C-CALENDAR-RING-EDITOR: rings dialog calendar appearance -----------
+
+    fn rings_test_zone() -> CalendarZone {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        moscow_calendar_zone(local_monday_of(&local_time).unwrap())
+    }
+
+    #[test]
+    fn rings_calendar_update_changes_only_style_and_gets_a_fresh_request_id() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        // No change -> no update (and no request id is spent).
+        assert!(prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .is_none());
+
+        draft.collections[0].style = CalendarStyle::new([1, 2, 3], 8);
+        let update = prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.collections.len(), 1);
+        assert!(update.google_collections.is_empty());
+        assert_eq!(update.appearance, view.appearance);
+        assert_eq!(
+            update.collections[0].visible,
+            view.profiles[0].collections[0].visible
+        );
+        assert_eq!(update.collections[0].style, CalendarStyle::new([1, 2, 3], 8));
+        assert!(update.request > 0);
+
+        let again = prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .unwrap();
+        assert_ne!(again.request, update.request, "each save needs a fresh id");
+
+        draft.google_collections[0].style = CalendarStyle::new([9, 8, 7], 5);
+        let mixed = prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mixed.collections.len(), 1);
+        assert_eq!(mixed.google_collections.len(), 1);
+        assert_eq!(
+            mixed.google_collections[0].visible,
+            view.google_accounts[0].calendars[0].visible
+        );
+        assert_eq!(
+            mixed.google_collections[0].style,
+            CalendarStyle::new([9, 8, 7], 5)
+        );
+        assert_eq!(mixed.appearance, view.appearance);
+        // A style-only update never changes visibility of the saved view.
+        assert!(view.profiles[0].collections[0].visible);
+        assert!(view.google_accounts[0].calendars[0].visible);
+    }
+
+    #[test]
+    fn rings_calendar_update_accepts_visibility_and_shared_appearance_edits() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        // T-005: gap / weekdays moved into «Расписания…» and must save through
+        // the same atomic AppearanceUpdate even with no collection change.
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        draft.appearance.gap = 5;
+        draft.appearance.weekdays = crate::calendar_sync::appearance::WeekdaysPlacement::Outside;
+        let update = prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .expect("shared appearance-only edit is a real update");
+        assert_eq!(update.appearance, draft.appearance);
+        assert!(update.has_no_collection_changes());
+        assert!(update.request != 0);
+        // Clean draft: nothing to save.
+        assert!(prepare_calendar_appearance_update(&CalendarAppearanceDraft::from_view(&view), &view)
+            .unwrap()
+            .is_none());
+
+        // Per-calendar visibility (checkbox) is a normal appearance edit now.
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        draft.collections[0].visible = false;
+        let update = prepare_calendar_appearance_update(&draft, &view).unwrap().unwrap();
+        assert_eq!(update.collections.len(), 1);
+        assert!(!update.collections[0].visible);
+        assert_eq!(update.collections[0].style, draft.collections[0].style);
+
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        draft.google_collections[0].visible = false;
+        let update = prepare_calendar_appearance_update(&draft, &view).unwrap().unwrap();
+        assert_eq!(update.google_collections.len(), 1);
+        assert!(!update.google_collections[0].visible);
+    }
+
+    #[test]
+    fn rings_calendar_update_reports_a_stale_google_session_instead_of_silent_success() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        draft.google_collections[0].style = CalendarStyle::new([1, 2, 3], 8);
+        assert!(prepare_calendar_appearance_update(&draft, &view)
+            .unwrap()
+            .is_some());
+
+        // Same account/calendar key, new live session generation: build_update
+        // would skip the stale target; the refusal must reach the user.
+        let mut reconnected = view.clone();
+        reconnected.google_accounts[0].session = SessionGeneration::new(2);
+        let error = prepare_calendar_appearance_update(&draft, &reconnected).unwrap_err();
+        assert!(error.contains("устарел"), "{error}");
+
+        // Without an edited stale row there is nothing to write and no error.
+        let unchanged = CalendarAppearanceDraft::from_view(&view);
+        assert!(prepare_calendar_appearance_update(&unchanged, &reconnected)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn rings_calendar_receipt_confirms_only_its_own_request_and_can_be_an_error() {
+        use crate::calendar_sync::appearance::AppearanceReceipt;
+        let zone = rings_test_zone();
+        let mut view = t006_mixed_view(&zone, &[2, 4]);
+        assert_eq!(appearance_receipt_result(&view, 7), None);
+        view.appearance_receipt = Some(AppearanceReceipt {
+            request: 7,
+            outcome: Ok(()),
+        });
+        assert_eq!(appearance_receipt_result(&view, 7), Some(Ok(())));
+        assert_eq!(
+            appearance_receipt_result(&view, 8),
+            None,
+            "another id is not ours"
+        );
+        view.appearance_receipt = Some(AppearanceReceipt {
+            request: 8,
+            outcome: Err("Сеанс Google устарел: обновите окно календарей.".to_owned()),
+        });
+        assert_eq!(
+            appearance_receipt_result(&view, 8),
+            Some(Err("Сеанс Google устарел: обновите окно календарей.".to_owned()))
+        );
+        assert_eq!(appearance_receipt_result(&view, 7), None);
+    }
+
+    #[test]
+    fn rings_preview_prepares_and_installs_both_drafts_for_the_next_frames() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut state = ring_state(deepseek_list(1), UtcSource { local: local_time, utc });
+        state.calendar_view_override = Some(Arc::new(view.clone()));
+        // Same verified zone as the fixture view, so its layers are admitted.
+        let _ = state
+            .calendar_zone
+            .update(&MoscowZoneProbe, local_monday_of(&local_time).unwrap());
+
+        let local = deepseek_list(2);
+        let mut calendar = CalendarAppearanceDraft::from_view(&view);
+        calendar.collections[0].style = CalendarStyle::new([1, 2, 3], 8);
+        calendar.google_collections[0].style = CalendarStyle::new([4, 5, 6], 1);
+
+        let prepared = prepare_rings_preview(&state, &local, Some(&calendar), &[]).unwrap();
+        let expected_width = prepared.presentation.width;
+        {
+            let projection = prepared.calendar.as_ref().expect("calendar projection");
+            assert_eq!(projection.layers.len(), 2);
+            assert!(projection
+                .layers
+                .iter()
+                .any(|layer| layer.ring.color == [1, 2, 3] && layer.ring.thickness == 8));
+            assert!(projection
+                .layers
+                .iter()
+                .any(|layer| layer.ring.color == [4, 5, 6] && layer.ring.thickness == 1));
+        }
+        state.adopt_rings_preview(&local, Some(&calendar), &[], prepared);
+        assert_eq!(state.preview, Some(local.clone()));
+        assert_eq!(state.calendar_appearance_draft, Some(calendar.clone()));
+
+        // The next ordinary frame reads BOTH installed drafts explicitly.
+        let next = state.prepare_view().unwrap();
+        assert_eq!(next.presentation.width, expected_width);
+        assert_eq!(next.calendar.as_ref().unwrap().layers.len(), 2);
+        // The hover/DPI path uses the same installed calendar draft.
+        let scaled = state.prepare_with_renderer(&state.renderer, 640.0).unwrap();
+        assert_eq!(scaled.presentation.width, expected_width);
+        assert!(scaled
+            .calendar
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .any(|layer| layer.ring.color == [1, 2, 3] && layer.ring.thickness == 8));
+        assert!(scaled
+            .calendar
+            .as_ref()
+            .unwrap()
+            .layers
+            .iter()
+            .any(|layer| layer.ring.color == [4, 5, 6] && layer.ring.thickness == 1));
+    }
+
+    #[test]
+    fn rings_preview_errors_install_neither_draft_and_keep_the_working_frame() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut state = ring_state(deepseek_list(1), UtcSource { local: local_time, utc });
+        state.calendar_view_override = Some(Arc::new(view.clone()));
+        let _ = state
+            .calendar_zone
+            .update(&MoscowZoneProbe, local_monday_of(&local_time).unwrap());
+        // A working baseline frame exists and must survive every failed preview.
+        let baseline = state.prepare_view().unwrap();
+        let baseline_width = baseline.presentation.width;
+        state.adopt_view(baseline);
+        WINDOW_STATE.with(|cell| *cell.borrow_mut() = Some(state));
+
+        let local = deepseek_list(2);
+        let mut calendar = CalendarAppearanceDraft::from_view(&view);
+        calendar.collections[0].style = CalendarStyle::new([1, 2, 3], 8);
+
+        // Validation failure: thickness 17 is refused, never clamped.
+        let mut invalid = calendar.clone();
+        invalid.google_collections[0].style.thickness = 17;
+        let error =
+            preview_rings_with_appearance(std::ptr::null_mut(), &local, Some(&invalid), None).unwrap_err();
+        assert!(error.contains("толщина"), "{error}");
+
+        WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            let state = borrow.as_ref().unwrap();
+            assert!(state.preview.is_none());
+            assert!(state.calendar_appearance_draft.is_none());
+            assert_eq!(state.frame.as_ref().unwrap().width, baseline_width);
+            assert_eq!(state.diameter_logical_px, 640.0);
+        });
+
+        // Timer failure (invalid HWND) after a successful prepare: neither
+        // draft nor the frame is installed.
+        let error =
+            preview_rings_with_appearance(0xDEAD_BEEFusize as HWND, &local, Some(&calendar), None)
+                .unwrap_err();
+        assert!(error.contains("таймер"), "{error}");
+        WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            let state = borrow.as_ref().unwrap();
+            assert!(state.preview.is_none());
+            assert!(state.calendar_appearance_draft.is_none());
+            assert_eq!(state.frame.as_ref().unwrap().width, baseline_width);
+        });
+        WINDOW_STATE.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+    }
+
+    #[test]
+    fn rings_cancel_clears_both_drafts_and_the_saved_frame_comes_back() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut state = ring_state(deepseek_list(1), UtcSource { local: local_time, utc });
+        state.calendar_view_override = Some(Arc::new(view.clone()));
+        let _ = state
+            .calendar_zone
+            .update(&MoscowZoneProbe, local_monday_of(&local_time).unwrap());
+        let baseline = state.prepare_view().unwrap();
+        let baseline_bytes = baseline.presentation.bgra.clone();
+        state.adopt_view(baseline);
+
+        let local = deepseek_list(2);
+        let mut calendar = CalendarAppearanceDraft::from_view(&view);
+        calendar.collections[0].style = CalendarStyle::new([1, 2, 3], 8);
+        let preview = prepare_rings_preview(&state, &local, Some(&calendar), &[]).unwrap();
+        assert_ne!(preview.presentation.bgra, baseline_bytes);
+        state.adopt_rings_preview(&local, Some(&calendar), &[], preview);
+        assert!(state.preview.is_some());
+        assert!(state.calendar_appearance_draft.is_some());
+
+        WINDOW_STATE.with(|cell| *cell.borrow_mut() = Some(state));
+        // Exactly what the window does on Cancel/Esc/close (and after a
+        // confirmed Apply): both preview drafts are dropped, then the saved
+        // view is rebuilt for the next frame.
+        let _ = with_state_mut(|state| state.cancel_preview());
+        drop_calendar_appearance_preview();
+        let restored = WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            borrow.as_ref().unwrap().prepare_view().unwrap()
+        });
+        assert_eq!(restored.presentation.bgra, baseline_bytes);
+        WINDOW_STATE.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+    }
+
+
+    #[test]
+    fn commit_rings_if_changed_skips_an_unchanged_local_list() {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "w-clock-rings-nochange-{}-{unique}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let storage = Storage::in_dir(&dir);
+        let mut state = ring_state(
+            ScheduleList::starter(),
+            UtcSource { local: local_time, utc },
+        );
+        state.storage = Some(storage.clone());
+        WINDOW_STATE.with(|cell| *cell.borrow_mut() = Some(state));
+
+        // The dialog's local draft still equals the saved list: the existing
+        // save path is skipped entirely (no directory, lock or file is made).
+        assert_eq!(
+            commit_rings_if_changed(std::ptr::null_mut(), &ScheduleList::starter()),
+            Ok(false)
+        );
+        assert!(!dir.exists(), "an unchanged list must not be written again");
+
+        // A real change still goes through the existing validated local save.
+        let changed = deepseek_list(2);
+        assert_eq!(
+            commit_rings_if_changed(std::ptr::null_mut(), &changed),
+            Ok(true)
+        );
+        let saved = storage.load().unwrap().list;
+        assert_eq!(saved, changed);
+        WINDOW_STATE.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn rings_calendar_update_refuses_an_edited_style_after_its_calendar_or_profile_vanished() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        draft.collections[0].style = CalendarStyle::new([7, 7, 7], 8);
+
+        // The collection disappears from the fresh view while its profile stays.
+        let mut gone_collection = view.clone();
+        gone_collection.profiles[0].collections.clear();
+        let error = prepare_calendar_appearance_update(&draft, &gone_collection).unwrap_err();
+        assert!(error.contains("изменился"), "{error}");
+        assert!(error.contains("Расписания"), "{error}");
+
+        // The whole Yandex profile disappears (its collection with it).
+        let mut gone_profile = view.clone();
+        gone_profile.profiles.clear();
+        let error = prepare_calendar_appearance_update(&draft, &gone_profile).unwrap_err();
+        assert!(error.contains("изменился"), "{error}");
+
+        // The same login reconnects with another ProfileId: same key/principal
+        // and href, but another live identity for build_update and style_for.
+        let mut store = CalendarStore::new(Arc::new(NeverTransport));
+        store
+            .login(Credentials::new("other@example.test", "fixture-password").unwrap());
+        let other_id = store
+            .login(Credentials::new("alice@example.test", "fixture-password").unwrap());
+        assert_ne!(Some(other_id), view.profiles[0].profile);
+        let mut reconnected = view.clone();
+        reconnected.profiles[0].profile = Some(other_id);
+        let error = prepare_calendar_appearance_update(&draft, &reconnected).unwrap_err();
+        assert!(error.contains("изменился"), "{error}");
+
+        // A Google calendar vanishes from an otherwise same fresh view.
+        let mut google_draft = CalendarAppearanceDraft::from_view(&view);
+        google_draft.google_collections[0].style = CalendarStyle::new([9, 9, 9], 5);
+        let mut gone_google = view.clone();
+        gone_google.google_accounts[0].calendars.clear();
+        let error = prepare_calendar_appearance_update(&google_draft, &gone_google).unwrap_err();
+        assert!(error.contains("изменился"), "{error}");
+
+        // The whole Google account vanishes.
+        let mut gone_account = view.clone();
+        gone_account.google_accounts.clear();
+        let error = prepare_calendar_appearance_update(&google_draft, &gone_account).unwrap_err();
+        assert!(
+            error.contains("изменился") || error.contains("устарел"),
+            "{error}"
+        );
+    }
+
+
+    // ---- C-CALENDAR-CLICK-DETAILS: pinned click tooltip ----------------------
+
+    fn pin_frame_state(
+        local_time: LocalDateTime,
+        utc: i64,
+        view: &CalendarView,
+    ) -> ShellState {
+        let mut state = ring_state(
+            ScheduleList::starter(),
+            UtcSource { local: local_time, utc },
+        );
+        let prepared = prepare_view_with(
+            &state.renderer,
+            640.0,
+            state.source.as_ref(),
+            false,
+            &state.saved,
+            state.show_week_arc,
+            &state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(view),
+        )
+        .unwrap();
+        state.adopt_view(prepared);
+        state
+    }
+
+    fn pin_point_on_band(state: &ShellState, layer_index: usize, dial_second: u32) -> (f32, f32) {
+        let frame = state.frame.as_ref().unwrap();
+        let band = frame.layout.band_for_layer(layer_index).unwrap();
+        let angle = crate::calendar_sync::projection::angle_deg_at_dial_second(dial_second).unwrap();
+        let point = paper::Point::from_polar(frame.layout.center, band.centerline_radius, angle);
+        (point.x, point.y)
+    }
+
+    fn pin_two_event_view(zone: &crate::calendar_sync::zone::CalendarZone) -> CalendarView {
+        let id = calendar_test_profile_id();
+        let mut view = calendar_view_fixture(7, zone, id, true, true);
+        let snapshot = view.profiles[0].collections[0].snapshot.as_mut().unwrap();
+        let mut events: Vec<CalendarEvent> = snapshot.events.iter().cloned().collect();
+        let mut second = calendar_event_fixture();
+        second.uid = "fixture-event-2".to_owned();
+        second.title = "Вторая встреча".to_owned();
+        second.start = Utc.with_ymd_and_hms(2026, 12, 28, 12, 0, 0).single().unwrap();
+        second.end = Utc.with_ymd_and_hms(2026, 12, 28, 13, 0, 0).single().unwrap();
+        events.push(second);
+        snapshot.events = Arc::from(events);
+        view
+    }
+
+    #[test]
+    fn pinned_calendar_tooltip_ignores_hover_and_mouseleave_until_explicitly_closed() {
+        use TooltipRefreshPlan::*;
+        // A pinned card is never replaced or hidden by the pointer path, whether
+        // the pointer is over the list or has left everything.
+        for over_tooltip in [false, true] {
+            assert_eq!(
+                tooltip_refresh_plan(true, true, true, false, over_tooltip),
+                Nothing
+            );
+            assert_eq!(
+                tooltip_refresh_plan(true, true, true, true, over_tooltip),
+                FromAnchor,
+                "a frame change / timer tick rebuilds the SAME anchor, never hover"
+            );
+        }
+        // Not-ready (minimized/hidden/fatal/no frame) always hides, even pinned.
+        assert_eq!(tooltip_refresh_plan(false, true, true, true, true), Hide);
+        assert_eq!(tooltip_refresh_plan(false, true, true, false, false), Hide);
+        // Ordinary hover without a pin is unchanged.
+        assert_eq!(tooltip_refresh_plan(true, false, true, false, true), Nothing);
+        assert_eq!(tooltip_refresh_plan(true, false, true, true, true), FromAnchor);
+        assert_eq!(tooltip_refresh_plan(true, false, true, false, false), Hover);
+        assert_eq!(tooltip_refresh_plan(true, false, false, true, false), Hover);
+
+        // Mouse leave: a pinned card survives anywhere; a hover hides only
+        // after the pointer left both the clock and the visible list.
+        assert!(!tooltip_mouseleave_hides(true, false));
+        assert!(!tooltip_mouseleave_hides(true, true));
+        assert!(!tooltip_mouseleave_hides(false, true));
+        assert!(tooltip_mouseleave_hides(false, false));
+    }
+
+    #[test]
+    fn click_target_tooltip_is_built_from_the_displayed_frame_and_switches_anchor_without_stale_scroll() {
+        let local_time = local(2026, 12, 28, 9, 30, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 6, 30);
+        let zone = moscow_calendar_zone(local_monday_of(&local_time).unwrap());
+        let view = pin_two_event_view(&zone);
+        let mut state = pin_frame_state(local_time, utc, &view);
+        let frame = state.frame.as_ref().expect("adopted frame");
+        let projection = frame.calendar.as_deref().expect("calendar projection");
+        assert_eq!(projection.instances.len(), 2);
+        let layer_id = projection.layers[0].id.clone();
+        let layer_index = projection.layers[0].layer_index;
+        let dial_of = |title: &str| -> u32 {
+            let instance = projection
+                .instances
+                .iter()
+                .find(|instance| instance.event.title == title)
+                .expect("fixture instance");
+            instance.spans[0].start_second + 60
+        };
+        let first_dial = dial_of("Встреча");
+        let second_dial = dial_of("Вторая встреча");
+        assert_ne!(first_dial, second_dial);
+
+        // The click point is used exactly as WM_LBUTTONDOWN lparam would be:
+        // physical client coordinates of the displayed frame.
+        let (x, y) = pin_point_on_band(&state, layer_index, first_dial);
+        let first = tooltip_at_point_build(&state, x, y).expect("active event under the click");
+        assert_eq!(first.anchor, layer_id);
+        assert_eq!(first.dial_second, first_dial);
+        assert!(!first.same_anchor, "nothing was pinned yet");
+        assert_eq!(first.scroll, 0);
+        assert_eq!(first.content.matches.len(), 1);
+        assert_eq!(first.content.matches[0].title, "Встреча");
+        let text = first.content.text(0);
+        assert!(text.contains("Встречи на это время"), "{text}");
+        assert!(text.contains("Встреча"), "{text}");
+        assert!(text.contains("Встреча") && first.content.matches[0].countdown.is_some(),
+            "an event still running shows its countdown: {text}");
+
+        // Re-clicking the SAME anchor keeps the scroll (the card is just pinned).
+        state.calendar_tooltip_visible = true;
+        state.calendar_tooltip_anchor = Some(layer_id.clone());
+        state.calendar_tooltip_second = Some(first_dial);
+        state.calendar_tooltip_scroll = 2;
+        let same = tooltip_at_point_build(&state, x, y).unwrap();
+        assert!(same.same_anchor);
+        assert_eq!(same.scroll, 2);
+
+        // Clicking another active event switches to it: same layer identity but
+        // another dial second is NOT the same anchor and starts at scroll 0.
+        let (x2, y2) = pin_point_on_band(&state, layer_index, second_dial);
+        let other = tooltip_at_point_build(&state, x2, y2).expect("second event target");
+        assert_eq!(other.anchor, layer_id);
+        assert_eq!(other.dial_second, second_dial);
+        assert_eq!(other.content.matches[0].title, "Вторая встреча");
+        assert!(!other.same_anchor);
+        assert_eq!(other.scroll, 0);
+        // ... and after that anchor was installed, clicking the first event is a
+        // switch again (anchor = layer identity + dial second).
+        state.calendar_tooltip_second = Some(second_dial);
+        let back = tooltip_at_point_build(&state, x, y).unwrap();
+        assert_eq!(back.dial_second, first_dial);
+        assert!(!back.same_anchor);
+        assert_eq!(back.scroll, 0);
+
+        // Empty places do not yield a tooltip target -> the old drag path.
+        let centre = frame.layout.center;
+        assert!(tooltip_at_point_build(&state, centre.x, centre.y).is_none());
+        let (gx, gy) = pin_point_on_band(&state, layer_index, 0);
+        assert!(
+            tooltip_at_point_build(&state, gx, gy).is_none(),
+            "an angle with no active event has no build_tooltip Some"
+        );
+        // A point on the local schedule band is not a calendar target.
+        if let Some(local_band) = frame.layout.band_for_layer(0) {
+            let angle = crate::calendar_sync::projection::angle_deg_at_dial_second(first_dial).unwrap();
+            let point = paper::Point::from_polar(frame.layout.center, local_band.centerline_radius, angle);
+            assert!(
+                tooltip_at_point_build(&state, point.x, point.y).is_none(),
+                "a local schedule band never selects a calendar event"
+            );
+        }
+    }
+
+    #[test]
+    fn pinned_anchor_rebuild_follows_identity_and_vanishes_with_the_layer_or_week() {
+        let local_time = local(2026, 12, 28, 9, 30, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 6, 30);
+        let monday = local_monday_of(&local_time).unwrap();
+        let zone = moscow_calendar_zone(monday);
+        let id = calendar_test_profile_id();
+        let view = calendar_view_fixture(7, &zone, id, true, true);
+        let mut state = pin_frame_state(local_time, utc, &view);
+        let frame = state.frame.as_ref().unwrap();
+        let projection = frame.calendar.as_deref().unwrap();
+        let layer_id = projection.layers[0].id.clone();
+        let layer_index = projection.layers[0].layer_index;
+        let dial_second = projection.instances[0].spans[0].start_second + 60;
+        let (x, y) = pin_point_on_band(&state, layer_index, dial_second);
+        let built = tooltip_at_point_build(&state, x, y).unwrap();
+        assert_eq!(built.anchor, layer_id);
+        assert_eq!(built.dial_second, dial_second);
+
+        // Simulate the pinned state: the anchor is the layer identity + second.
+        state.calendar_tooltip_visible = true;
+        state.calendar_tooltip_pinned = true;
+        state.calendar_tooltip_anchor = Some(layer_id.clone());
+        state.calendar_tooltip_second = Some(dial_second);
+        let (content, anchor, second) = tooltip_from_anchor_build(&state).expect("same anchor in the same frame");
+        assert_eq!(anchor, layer_id);
+        assert_eq!(second, dial_second);
+        assert_eq!(content.matches[0].title, "Встреча");
+
+        // A new week cannot reinterpret the old anchor: the displayed frame has
+        // no calendar projection any more, so the anchored rebuild gives None
+        // (the caller hides the card, it never shows the old name/time).
+        let next_local = local(2027, 1, 4, 9, 30, 0, 0);
+        let next_utc = schedule_utc_minute(2027, 1, 4, 6, 30);
+        state.source = Box::new(UtcSource { local: next_local, utc: next_utc });
+        let next_prepared = prepare_view_with(
+            &state.renderer,
+            640.0,
+            state.source.as_ref(),
+            false,
+            &state.saved,
+            state.show_week_arc,
+            &state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(&view),
+        )
+        .unwrap();
+        assert!(next_prepared.calendar.is_none());
+        state.adopt_view(next_prepared);
+        assert!(tooltip_from_anchor_build(&state).is_none());
+        assert!(tooltip_at_point_build(&state, x, y).is_none());
+
+        // A revoked (401) view removes the calendar layer: the old anchor must
+        // not survive in the current frame.
+        let mut revoked_state = pin_frame_state(local_time, utc, &view);
+        revoked_state.calendar_tooltip_visible = true;
+        revoked_state.calendar_tooltip_pinned = true;
+        revoked_state.calendar_tooltip_anchor = Some(layer_id.clone());
+        revoked_state.calendar_tooltip_second = Some(dial_second);
+        let revoked = calendar_view_fixture(8, &zone, id, false, true);
+        let revoked_prepared = prepare_view_with(
+            &revoked_state.renderer,
+            640.0,
+            revoked_state.source.as_ref(),
+            false,
+            &revoked_state.saved,
+            revoked_state.show_week_arc,
+            &revoked_state.calendar_zone,
+            &MoscowZoneProbe,
+            Some(&revoked),
+        )
+        .unwrap();
+        assert!(revoked_prepared.calendar.as_deref().is_some_and(|p| p.layers.is_empty()));
+        revoked_state.adopt_view(revoked_prepared);
+        assert!(
+            tooltip_from_anchor_build(&revoked_state).is_none(),
+            "the revoked layer's old tooltip must not be rebuilt"
+        );
+    }
+
+    #[test]
+    fn hiding_or_destroying_the_tooltip_clears_the_pin_and_restores_the_hover_rule() {
+        let local_time = local(2026, 12, 28, 9, 30, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 6, 30);
+        let zone = moscow_calendar_zone(local_monday_of(&local_time).unwrap());
+        let id = calendar_test_profile_id();
+        let view = calendar_view_fixture(7, &zone, id, true, true);
+        let mut state = pin_frame_state(local_time, utc, &view);
+        let projection = state.frame.as_ref().unwrap().calendar.as_deref().unwrap();
+        state.calendar_tooltip_visible = true;
+        state.calendar_tooltip_pinned = true;
+        state.calendar_tooltip_anchor = Some(projection.layers[0].id.clone());
+        state.calendar_tooltip_second = Some(projection.instances[0].spans[0].start_second + 60);
+        state.calendar_tooltip_scroll = 1;
+        WINDOW_STATE.with(|cell| *cell.borrow_mut() = Some(state));
+
+        // No HWND is needed for the pure state transition: the tooltip window is
+        // null here, so hide only drops the card state (the real hide also
+        // deactivates that one existing HWND).
+        hide_calendar_tooltip(std::ptr::null_mut());
+        WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            let state = borrow.as_ref().unwrap();
+            assert!(!state.calendar_tooltip_pinned, "hide clears the pin");
+            assert!(!state.calendar_tooltip_visible);
+            assert!(state.calendar_tooltip_content.is_none());
+            assert!(state.calendar_tooltip_anchor.is_none());
+            assert!(state.calendar_tooltip_second.is_none());
+            assert_eq!(state.calendar_tooltip_scroll, 0);
+            // After unpin the ordinary hover rules are in charge again.
+            assert!(tooltip_mouseleave_hides(false, false));
+            assert_eq!(tooltip_refresh_plan(true, false, false, false, false), TooltipRefreshPlan::Hover);
+        });
+
+        // Destroy (window close path) also clears a leftover pin.
+        WINDOW_STATE.with(|cell| {
+            let mut borrow = cell.borrow_mut();
+            let state = borrow.as_mut().unwrap();
+            state.calendar_tooltip_visible = true;
+            state.calendar_tooltip_pinned = true;
+        });
+        destroy_calendar_tooltip();
+        WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            assert!(!borrow.as_ref().unwrap().calendar_tooltip_pinned);
+            assert!(!borrow.as_ref().unwrap().calendar_tooltip_visible);
+        });
+        WINDOW_STATE.with(|cell| {
+            let _ = cell.borrow_mut().take();
+        });
+    }
+
+
+    // ---- C-UNIFIED-RING-CONTROLS: unified order, hit geometry, storage ----
+
+    fn unified_order_state(view: &CalendarView) -> ShellState {
+        let local_time = local(2026, 12, 28, 10, 0, 0, 0);
+        let utc = schedule_utc_minute(2026, 12, 28, 7, 0);
+        let mut state = ring_state(deepseek_list(2), UtcSource { local: local_time, utc });
+        state.calendar_view_override = Some(Arc::new(view.clone()));
+        let _ = state
+            .calendar_zone
+            .update(&MoscowZoneProbe, local_monday_of(&local_time).unwrap());
+        state
+    }
+
+    #[test]
+    fn unified_order_interleaves_local_and_calendar_layers_and_remaps_every_index() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let state = unified_order_state(&view);
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let locals = local_ring_order_tokens(&state.saved);
+        let cals = calendar_draft_order_tokens(&draft);
+        assert_eq!(locals.len(), 2);
+        assert_eq!(cals.len(), 2);
+
+        let baseline = prepare_rings_preview(&state, &state.saved, Some(&draft), &[]).unwrap();
+        let baseline_projection = baseline.calendar.as_ref().expect("calendar projection");
+        assert_eq!(baseline_projection.local_layer_count, 2);
+        assert_eq!(baseline_projection.layers.len(), 2);
+        let baseline_indices: Vec<usize> = baseline_projection.layers.iter().map(|l| l.layer_index).collect();
+        assert_eq!(baseline_indices, vec![2, 3], "default: locals 0..2 then calendar layers");
+
+        // Interleave: local0, calendar0 (Yandex), local1, calendar1 (Google).
+        let order = vec![locals[0].clone(), cals[0].clone(), locals[1].clone(), cals[1].clone()];
+        let prepared = prepare_rings_preview(&state, &state.saved, Some(&draft), &order).unwrap();
+        let projection = prepared.calendar.as_ref().expect("calendar projection");
+        assert_eq!(projection.local_layer_count, 2, "source local layer count is kept");
+        let mut by_index: Vec<(usize, String)> = projection
+            .layers
+            .iter()
+            .map(|layer| (layer.layer_index, calendar_layer_order_token(&view, &layer.id).unwrap()))
+            .collect();
+        by_index.sort_by_key(|(index, _)| *index);
+        assert_eq!(by_index, vec![(1, cals[0].clone()), (3, cals[1].clone())]);
+        assert!(projection.layers.iter().all(|layer| layer.layer_index == 1 || layer.layer_index == 3));
+        assert!(projection.instances.iter().all(|instance| instance.layer_index == 1 || instance.layer_index == 3));
+        let mut index_layers: Vec<usize> = projection.index.layers.iter().map(|l| l.layer_index).collect();
+        index_layers.sort_unstable();
+        assert_eq!(index_layers, vec![1, 3]);
+        for index in 0..4 {
+            assert!(prepared.layout.band_for_layer(index).is_some(), "band {index} exists after remap");
+        }
+
+        // Hit-test/tooltip use the new indices: a point on the band of layer 1
+        // resolves to layer 1, not to its old default index 2.
+        let index_layer = projection.index.layers.iter().find(|l| l.layer_index == 1).expect("index layer 1");
+        let dial = index_layer.spans[0].start_second + 60;
+        let angle = crate::calendar_sync::projection::angle_deg_at_dial_second(dial).unwrap();
+        let band = prepared.layout.band_for_layer(1).unwrap();
+        let point = paper::Point::from_polar(prepared.layout.center, band.centerline_radius, angle);
+        let target = tooltip::target_at_physical(&prepared.layout, prepared.presentation.width, projection, point.x, point.y)
+            .expect("band point resolves through the remapped projection");
+        assert_eq!(target.layer_index, 1);
+
+        // And the old default index 2 is a LOCAL band now: no calendar target.
+        let band2 = prepared.layout.band_for_layer(2).unwrap();
+        let point2 = paper::Point::from_polar(prepared.layout.center, band2.centerline_radius, angle);
+        let target2 = tooltip::target_at_physical(&prepared.layout, prepared.presentation.width, projection, point2.x, point2.y);
+        assert!(target2.is_none() || target2.unwrap().layer_index != 2, "layer 2 is local after interleave");
+    }
+
+    #[test]
+    fn unified_order_reconciliation_ignores_stale_tokens_and_appends_new_ones() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let list = deepseek_list(2);
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let locals = local_ring_order_tokens(&list);
+        let cals = calendar_draft_order_tokens(&draft);
+
+        let requested = vec!["stale-token".to_owned(), cals[1].clone(), locals[1].clone()];
+        let normalized = rings_dialog::normalize_ring_order(&list, Some(&draft), &requested);
+        assert_eq!(
+            normalized,
+            vec![cals[1].clone(), locals[1].clone(), locals[0].clone(), cals[0].clone()],
+            "stale is ignored; leftovers follow in default order"
+        );
+        assert_eq!(
+            rings_dialog::ordered_rows(&list, Some(&draft), &normalized),
+            vec![
+                rings_dialog::RingSelection::Google(0),
+                rings_dialog::RingSelection::Local(1),
+                rings_dialog::RingSelection::Local(0),
+                rings_dialog::RingSelection::Yandex(0),
+            ]
+        );
+        assert_eq!(rings_dialog::ordered_rows(&list, Some(&draft), &[]), vec![
+            rings_dialog::RingSelection::Local(0), rings_dialog::RingSelection::Local(1),
+            rings_dialog::RingSelection::Yandex(0), rings_dialog::RingSelection::Google(0),
+        ]);
+        // Removing a ring (stale token) keeps the rest of the order intact.
+        let mut fewer = list.clone();
+        fewer.remove(0);
+        let after_delete = rings_dialog::normalize_ring_order(&fewer, Some(&draft), &normalized);
+        assert_eq!(after_delete, vec![
+            cals[1].clone(), locals[1].clone(), cals[0].clone()
+        ]);
+        assert_eq!(
+            rings_dialog::ordered_rows(&fewer, Some(&draft), &after_delete),
+            vec![rings_dialog::RingSelection::Google(0), rings_dialog::RingSelection::Local(0), rings_dialog::RingSelection::Yandex(0)],
+            "the surviving local is the same schedule; index changed by remove"
+        );
+    }
+
+    #[test]
+    fn hidden_local_is_skipped_without_confusing_the_order_and_countdown_follows_the_ring() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let mut state = unified_order_state(&view);
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let locals = local_ring_order_tokens(&state.saved);
+        let cals = calendar_draft_order_tokens(&draft);
+        state.saved.set_visible(0, false);
+        // Put Google above the visible local, then the hidden token is ignored.
+        let order = vec![cals[1].clone(), locals[0].clone(), cals[0].clone(), locals[1].clone()];
+        let prepared = prepare_rings_preview(&state, &state.saved, Some(&draft), &order).unwrap();
+        let projection = prepared.calendar.as_ref().unwrap();
+        let mut by_index: Vec<(usize, String)> = projection
+            .layers
+            .iter()
+            .map(|layer| (layer.layer_index, calendar_layer_order_token(&view, &layer.id).unwrap()))
+            .collect();
+        by_index.sort_by_key(|(index, _)| *index);
+        // 3 visible layers: google layer 0, yandex layer 1, visible local layer 2.
+        assert_eq!(by_index, vec![(0, cals[1].clone()), (1, cals[0].clone())]);
+        assert!(prepared.layout.band_for_layer(2).is_some());
+
+        // Countdown follows its own schedule when local rows are reordered.
+        let mut list = deepseek_list(2);
+        list.set_countdown(Some(0)).unwrap();
+        let rows = vec![rings_dialog::RingSelection::Yandex(0), rings_dialog::RingSelection::Local(1), rings_dialog::RingSelection::Local(0)];
+        let reordered = rings_dialog::reorder_local_list_for_rows(&list, &rows);
+        assert_eq!(reordered.rings[0].schedule.name, list.rings[1].schedule.name);
+        assert_eq!(reordered.rings[1].schedule.name, list.rings[0].schedule.name);
+        assert_eq!(reordered.countdown, Some(1), "countdown stayed on the same schedule");
+        assert_eq!(&reordered.rings[1], &list.rings[0]);
+    }
+
+    #[test]
+    fn ring_order_round_trips_and_an_invalid_file_falls_back_safely_to_the_default() {
+        let dir = std::env::temp_dir().join(format!("wclock-ring-order-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::in_dir(&dir);
+        assert_eq!(storage.load_ring_order().unwrap(), Vec::<String>::new());
+        let order = vec!["l:abc".to_owned(), "y:def".to_owned(), "g:123".to_owned()];
+        storage.save_ring_order(&order).unwrap();
+        assert_eq!(storage.load_ring_order().unwrap(), order);
+        std::fs::write(storage.ring_order_path(), b"{not json").unwrap();
+        assert!(matches!(
+            storage.load_ring_order(),
+            Err(w_clock::storage::StorageError::InvalidRingOrder { .. })
+        ));
+        // Missing file (after removing the damaged one) is the old default order.
+        let _ = std::fs::remove_file(storage.ring_order_path());
+        assert_eq!(storage.load_ring_order().unwrap(), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_commits_the_ring_order_through_storage_and_state() {
+        let dir = std::env::temp_dir().join(format!("wclock-order-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = Storage::in_dir(&dir);
+        let mut state = ring_state(ScheduleList::starter(), UtcSource { local: local(2026, 12, 28, 10, 0, 0, 0), utc: schedule_utc_minute(2026, 12, 28, 7, 0) });
+        state.storage = Some(storage.clone());
+        let order = vec!["l:one".to_owned(), "g:two".to_owned()];
+        WINDOW_STATE.with(|cell| *cell.borrow_mut() = Some(state));
+        assert!(commit_ring_order_if_changed(&order).unwrap());
+        WINDOW_STATE.with(|cell| {
+            let borrow = cell.borrow();
+            let state = borrow.as_ref().unwrap();
+            assert_eq!(state.ring_order, order);
+            assert!(state.preview_ring_order.is_none());
+        });
+        assert_eq!(storage.load_ring_order().unwrap(), order);
+        assert!(!commit_ring_order_if_changed(&order).unwrap(), "same order is a no-op");
+        WINDOW_STATE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn owner_drawn_ring_row_checkbox_hit_test_is_only_the_box_and_scrolls_away() {
+        // 96 DPI: pad 4, check 16, gap 6, swatch 12; row height 24.
+        assert_eq!(rings_dialog::ring_row_height(96), 24);
+        assert_eq!(rings_dialog::ring_row_hit_test(96, 24, 0, 10, 10), rings_dialog::RingRowHit::Checkbox);
+        assert_eq!(rings_dialog::ring_row_hit_test(96, 24, 0, 30, 10), rings_dialog::RingRowHit::Row);
+        assert_eq!(rings_dialog::ring_row_hit_test(96, 24, 0, 60, 10), rings_dialog::RingRowHit::Row);
+        assert_eq!(rings_dialog::ring_row_hit_test(96, 24, 0, 10, 24), rings_dialog::RingRowHit::Outside);
+        assert_eq!(rings_dialog::ring_row_hit_test(96, 24, 20, 10, 10), rings_dialog::RingRowHit::Row, "scrolled checkbox moves away");
+        // 144 DPI: the same logical geometry is scaled.
+        assert_eq!(rings_dialog::ring_row_height(144), 36);
+        assert_eq!(rings_dialog::ring_row_hit_test(144, 36, 0, 10, 10), rings_dialog::RingRowHit::Checkbox);
+        assert_eq!(rings_dialog::ring_row_hit_test(144, 36, 0, 40, 10), rings_dialog::RingRowHit::Row);
+    }
+
+    #[test]
+    fn owner_drawn_ring_row_face_comes_from_the_current_draft_and_is_absent_without_a_row() {
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let list = deepseek_list(2);
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let order = rings_dialog::normalize_ring_order(&list, Some(&draft), &[]);
+        let (visible, color) = rings_dialog::ring_row_face(&list, Some(&draft), &order, 0).unwrap();
+        assert!(visible);
+        assert_eq!(format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2]), list.rings[0].color.to_ascii_lowercase());
+        assert!(rings_dialog::ring_row_face(&list, Some(&draft), &order, 99).is_none(), "no false checkbox on a stale row");
+        let (yandex_visible, _) = rings_dialog::ring_row_face(&list, Some(&draft), &order, 2).unwrap();
+        assert!(yandex_visible);
+        // No calendar draft: the calendar indices do not exist at all.
+        assert!(rings_dialog::ring_row_face(&list, None, &rings_dialog::normalize_ring_order(&list, None, &[]), 2).is_none());
+    }
+
+
+    #[test]
+    fn equal_content_local_rings_with_different_colours_move_and_survive_reload() {
+        let mut list = ScheduleList::new();
+        list.add(Schedule::deepseek()).unwrap();
+        list.add(Schedule::deepseek()).unwrap();
+        list.set_color(0, "#111111").unwrap();
+        list.set_color(1, "#eeeeee").unwrap();
+        list.set_thickness(0, 4).unwrap();
+        list.set_thickness(1, 12).unwrap();
+        list.set_countdown(None).unwrap();
+        list.validate().unwrap();
+        assert_eq!(list.rings[0].schedule, list.rings[1].schedule, "same schedule content");
+        assert_ne!(list.rings[0].color, list.rings[1].color);
+        let tokens = local_ring_order_tokens(&list);
+        assert_eq!(tokens[0], tokens[1], "this is the duplicate-token case: colours do not hash");
+        assert_eq!(list.rings[0].thickness, 4);
+        assert_eq!(list.rings[1].thickness, 12);
+
+        let zone = rings_test_zone();
+        let view = t006_mixed_view(&zone, &[2, 4]);
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let cals = calendar_draft_order_tokens(&draft);
+        let order0 = rings_dialog::normalize_ring_order(&list, Some(&draft), &[]);
+        assert_eq!(order0.len(), 4);
+        assert_eq!(order0[0], tokens[0]);
+        assert_eq!(order0[1], tokens[1]);
+        assert_eq!(order0[2], cals[0]);
+        assert_eq!(order0[3], cals[1]);
+        let rows0 = rings_dialog::ordered_rows(&list, Some(&draft), &order0);
+        assert_eq!(rows0, vec![
+            rings_dialog::RingSelection::Local(0),
+            rings_dialog::RingSelection::Local(1),
+            rings_dialog::RingSelection::Yandex(0),
+            rings_dialog::RingSelection::Google(0),
+        ]);
+
+        // Move the SECOND equal-content ring up. An old token-only swap was a
+        // no-op (both tokens equal); the concrete rows/list must now change.
+        let (up_list, up_order, up_target) = rings_dialog::plan_ring_move(
+            &list, Some(&draft), &order0, 1, -1,
+        ).unwrap();
+        assert_eq!(up_target, 0);
+        assert_eq!(up_list.rings[0].color, "#eeeeee", "the moved ring is now top");
+        assert_eq!(up_list.rings[0].thickness, 12);
+        assert_eq!(up_list.rings[1].color, "#111111");
+        assert_eq!(up_list.rings[1].thickness, 4);
+        assert_eq!(up_list.countdown, None, "countdown stays on no ring");
+        assert_eq!(up_order, order0, "equal tokens cannot show the swap; the list order does");
+        assert_eq!(rings_dialog::ordered_rows(&up_list, Some(&draft), &up_order)[0],
+            rings_dialog::RingSelection::Local(0));
+
+        // Move it down again: comes back to the original list.
+        let (back_list, back_order, back_target) = rings_dialog::plan_ring_move(
+            &up_list, Some(&draft), &up_order, up_target, 1,
+        ).unwrap();
+        assert_eq!(back_target, 1);
+        assert_eq!(back_list.rings[0].color, "#111111");
+        assert_eq!(back_list.rings[1].color, "#eeeeee");
+        assert_eq!(back_order, order0);
+
+        // Apply/reload simulation: JSON round-trip of the saved list and the
+        // saved order; the swapped local order must survive it in the frame.
+        let saved_list: ScheduleList =
+            serde_json::from_str(&serde_json::to_string(&up_list).unwrap()).unwrap();
+        let saved_order: Vec<String> =
+            serde_json::from_str(&serde_json::to_string(&up_order).unwrap()).unwrap();
+        assert_eq!(saved_list.rings[0].color, "#eeeeee");
+        let mut state = unified_order_state(&view);
+        state.saved = saved_list.clone();
+        let prepared = prepare_rings_preview(&state, &saved_list, Some(&draft), &saved_order).unwrap();
+        assert_eq!(prepared.layout.rings[0].color, [0xee, 0xee, 0xee],
+            "after Apply/reload the moved local ring is still the outermost layer");
+        assert_eq!(prepared.layout.rings[1].color, [0x11, 0x11, 0x11]);
+
+        // A local ring next to the equal-token pair can still cross the
+        // calendar boundary: [L0, L1, Y, G] -> [L0, Y, L1, G] -> back.
+        let (mixed_list, mixed_order, mixed_target) = rings_dialog::plan_ring_move(
+            &list, Some(&draft), &order0, 1, 1,
+        ).unwrap();
+        assert_eq!(mixed_target, 2);
+        assert_eq!(mixed_list.rings[0].color, "#111111");
+        assert_eq!(mixed_list.rings[1].color, "#eeeeee");
+        assert_eq!(mixed_order, vec![tokens[0].clone(), cals[0].clone(), tokens[1].clone(), cals[1].clone()]);
+        assert_eq!(rings_dialog::ordered_rows(&mixed_list, Some(&draft), &mixed_order), vec![
+            rings_dialog::RingSelection::Local(0),
+            rings_dialog::RingSelection::Yandex(0),
+            rings_dialog::RingSelection::Local(1),
+            rings_dialog::RingSelection::Google(0),
+        ]);
+        // ... and the local ring now below the calendar can move back up.
+        let (return_list, return_order, return_target) = rings_dialog::plan_ring_move(
+            &mixed_list, Some(&draft), &mixed_order, 2, -1,
+        ).unwrap();
+        assert_eq!(return_target, 1);
+        assert_eq!(return_list.rings[0].color, "#111111");
+        assert_eq!(return_list.rings[1].color, "#eeeeee");
+        assert_eq!(return_order, order0);
+        // Calendar itself crosses the equal-token pair and back: [L0,Y,L1,G]
+        // -> [Y,L0,L1,G]. Same tokens, concrete rows must still swap.
+        let (cal_up_list, cal_up_order, cal_up_target) = rings_dialog::plan_ring_move(
+            &mixed_list, Some(&draft), &mixed_order, 1, -1,
+        ).unwrap();
+        assert_eq!(cal_up_target, 0);
+        assert_eq!(cal_up_list.rings[0].color, "#111111");
+        assert_eq!(cal_up_list.rings[1].color, "#eeeeee");
+        assert_eq!(cal_up_order, vec![cals[0].clone(), tokens[0].clone(), tokens[1].clone(), cals[1].clone()]);
+        assert_eq!(rings_dialog::ordered_rows(&cal_up_list, Some(&draft), &cal_up_order), vec![
+            rings_dialog::RingSelection::Yandex(0),
+            rings_dialog::RingSelection::Local(0),
+            rings_dialog::RingSelection::Local(1),
+            rings_dialog::RingSelection::Google(0),
+        ]);
+
+        // Regression: different-content locals (distinct tokens) still swap
+        // through the same explicit-row plan and their tokens change places.
+        let distinct = deepseek_list(2);
+        let distinct_tokens = local_ring_order_tokens(&distinct);
+        assert_ne!(distinct_tokens[0], distinct_tokens[1]);
+        let distinct_order = rings_dialog::normalize_ring_order(&distinct, Some(&draft), &[]);
+        let (moved_distinct, moved_distinct_order, distinct_target) = rings_dialog::plan_ring_move(
+            &distinct, Some(&draft), &distinct_order, 1, -1,
+        ).unwrap();
+        assert_eq!(distinct_target, 0);
+        assert_eq!(moved_distinct.rings[0].schedule.name, distinct.rings[1].schedule.name);
+        assert_eq!(moved_distinct.rings[1].schedule.name, distinct.rings[0].schedule.name);
+        assert_eq!(moved_distinct_order, vec![
+            distinct_tokens[1].clone(), distinct_tokens[0].clone(), cals[0].clone(), cals[1].clone()
+        ]);
+    }
+
+
+    #[test]
+    fn win32_calendar_tooltip_toolinfo_v2_is_added_and_tracking_becomes_visible() {
+        struct DestroyOnDrop(HWND);
+        impl Drop for DestroyOnDrop {
+            fn drop(&mut self) {
+                unsafe {
+                    if IsWindow(self.0) != 0 {
+                        DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+
+        // TTTOOLINFOW.cbSize must be the V2 size WITHOUT the trailing
+        // lpReserved pointer (64 on x64). With the full size_of (72) the real
+        // TTM_ADDTOOLW returns 0 and calendar_tooltip_create fails.
+        let empty = calendar_tooltip_info(std::ptr::null_mut(), std::ptr::null_mut());
+        assert_eq!(empty.cbSize as usize, TTTOOLINFOW_V2_SIZE);
+        assert_eq!(
+            TTTOOLINFOW_V2_SIZE + size_of::<*mut c_void>(),
+            size_of::<TTTOOLINFOW>(),
+            "V2 is the whole struct minus the optional lpReserved pointer"
+        );
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(TTTOOLINFOW_V2_SIZE, 64, "the live x64 TTM_ADDTOOLW size");
+
+        CALENDAR_TOOLTIP_OLD_PROC.with(|cell| cell.set(0));
+        let class = wide("STATIC");
+        let title = wide("wclock-tooltip-v2-test");
+        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        assert!(!hinstance.is_null());
+        let main = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_POPUP,
+                100,
+                100,
+                300,
+                200,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            )
+        };
+        assert!(
+            !main.is_null(),
+            "CreateWindowExW(STATIC) failed (GetLastError={})",
+            unsafe { GetLastError() }
+        );
+        let _main_guard = DestroyOnDrop(main);
+
+        // The PRODUCTION create path: it calls TTM_ADDTOOLW with the info this
+        // function builds. On the old cbSize it would return Err here.
+        let tip = match calendar_tooltip_create(main) {
+            Ok(tip) => tip,
+            Err(error) => panic!("calendar_tooltip_create failed: {error}"),
+        };
+        assert!(!tip.is_null());
+        assert_eq!(unsafe { IsWindow(tip) }, 1);
+        let _tip_guard = DestroyOnDrop(tip);
+
+        // Update the real Unicode text, track the tool at a screen position,
+        // then activate it: the native tooltip window must become visible.
+        let mut text: Vec<u16> = "Встреча — 14:30, осталось 12 минут ✓".encode_utf16().collect();
+        text.push(0);
+        let mut info = calendar_tooltip_info(main, text.as_mut_ptr());
+        // TTM_UPDATETIPTEXTW has no documented success return (here 0); the
+        // visibility below is the real proof that the Unicode text was accepted.
+        let _ = unsafe {
+            SendMessageW(
+                tip,
+                TTM_UPDATETIPTEXTW,
+                0,
+                &mut info as *mut TTTOOLINFOW as LPARAM,
+            )
+        };
+        let packed = ((100u16 as usize) | ((100u16 as usize) << 16)) as LPARAM;
+        unsafe { SendMessageW(tip, TTM_TRACKPOSITION, 0, packed) };
+        let active = unsafe {
+            SendMessageW(
+                tip,
+                TTM_TRACKACTIVATE,
+                1,
+                &mut info as *mut TTTOOLINFOW as LPARAM,
+            )
+        };
+        assert_ne!(active, 0, "TTM_TRACKACTIVATE must accept the V2 toolinfo");
+        assert_ne!(
+            unsafe { IsWindowVisible(tip) },
+            0,
+            "the tracking Unicode tooltip must become visible"
+        );
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        assert_ne!(unsafe { GetWindowRect(tip, &mut rect) }, 0);
+        assert!(rect.right > rect.left && rect.bottom > rect.top);
+
+        // Deactivate with the same V2-sized info, then destroy both windows.
+        unsafe {
+            SendMessageW(
+                tip,
+                TTM_TRACKACTIVATE,
+                0,
+                &mut info as *mut TTTOOLINFOW as LPARAM,
+            )
+        };
+        assert_ne!(unsafe { DestroyWindow(tip) }, 0);
+        assert_eq!(unsafe { IsWindow(tip) }, 0);
+        CALENDAR_TOOLTIP_OLD_PROC.with(|cell| cell.set(0));
+        assert_ne!(unsafe { DestroyWindow(main) }, 0);
+        assert_eq!(unsafe { IsWindow(main) }, 0);
+    }
+
+}
+
+
+#[cfg(test)]
+mod calendar_menu_route_tests {
+    use super::*;
+
+    /// The two submenu commands are distinct from the schedules/file dialog
+    /// and from every dialog control id. Google must be the explicit login
+    /// route; Yandex must only open its own page.
+    #[test]
+    fn calendar_menu_route_points_google_to_explicit_login_not_a_file() {
+        assert_eq!(
+            calendar_menu_route(MENU_CALENDAR_CONNECT),
+            Some(CalendarMenuRoute::YandexPage)
+        );
+        assert_eq!(
+            calendar_menu_route(MENU_GOOGLE_CONNECT),
+            Some(CalendarMenuRoute::GooglePageAndLogin)
+        );
+        for other in [MENU_SCHEDULES, MENU_WEEK_ARC, MENU_EXIT, 0, 106, 2001, 2024] {
+            assert_eq!(calendar_menu_route(other), None, "{other}");
+        }
+        assert_ne!(MENU_GOOGLE_CONNECT, MENU_SCHEDULES);
+        assert_ne!(MENU_GOOGLE_CONNECT, MENU_CALENDAR_CONNECT);
+        assert!(MENU_GOOGLE_CONNECT < 2001 && MENU_CALENDAR_CONNECT < 2001);
     }
 }

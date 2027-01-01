@@ -15,10 +15,11 @@
 
 // START_MODULE_MAP
 //   CalendarAppearance - shared gap (0..=8, default 2) and Inside/Outside weekday placement.
-//   CalendarStyle / CalendarStyleRecord - per-calendar colour and 1..=8 thickness plus its persisted provider+login+principal+href binding.
-//   CalendarStyleView - one view entry with the exact principal binding, Debug redacts addresses.
+//   CalendarStyle / CalendarStyleRecord - per-calendar colour and 1..=16 thickness plus its persisted provider+login+principal+href binding.
+//   CalendarStyleView - one view entry keyed by the provider-typed stable collection key (no fake Google URL/ProfileId), Debug redacts the key.
 //   CalendarAppearanceDraft / AppearanceCollectionDraft - dialog-owned preview draft; never saved as-is.
-//   AppearanceUpdate / CollectionAppearanceUpdate - one atomic save request for the coordinator.
+//   GoogleAppearanceDraft / GoogleAppearanceUpdate - the same draft/update for Google rows, tied to the transient live CalendarCollectionTarget (durable part: sub + calendarId).
+//   AppearanceUpdate / CollectionAppearanceUpdate - one atomic save request for the coordinator; its google_collections are saved by the same one vault replacement.
 //   WeekdaysPlacement - serde-stable spelling of Paper's two weekday placements.
 // END_MODULE_MAP
 
@@ -30,7 +31,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 use w_clock_calendar::{validate_yandex_url, ProfileId};
 
-use super::coordinator::{CalendarView, CollectionView, ProfileView};
+use super::coordinator::{
+    CalendarView, CollectionView, GoogleAccountView, GoogleCalendarView, ProfileView,
+};
+use super::identity::{
+    CalendarAccountKey, CalendarCollectionKey, CalendarCollectionTarget, GoogleCalendarKey,
+    YandexCollectionKey,
+};
 use super::projection::CalendarRingStyle;
 use super::vault::ProfileKey;
 use crate::paper::{PaperOptions, WeekdayPlacement};
@@ -40,7 +47,7 @@ pub const DEFAULT_CALENDAR_COLOR: [u8; 3] = [54, 112, 168];
 /// Default calendar ring thickness at base diameter 640.
 pub const DEFAULT_CALENDAR_THICKNESS: u8 = 4;
 pub const MIN_CALENDAR_THICKNESS: u8 = 1;
-pub const MAX_CALENDAR_THICKNESS: u8 = 8;
+pub const MAX_CALENDAR_THICKNESS: u8 = 16;
 /// Shared ring gap range and default, in design units at diameter 640.
 pub const MIN_RING_GAP: u8 = 0;
 pub const MAX_RING_GAP: u8 = 8;
@@ -112,7 +119,7 @@ impl AppearanceError {
     pub fn text(self) -> &'static str {
         match self {
             Self::Gap(_) => "зазор должен быть целым числом от 0 до 8",
-            Self::Thickness(_) => "толщина должна быть целым числом от 1 до 8",
+            Self::Thickness(_) => "толщина должна быть целым числом от 1 до 16",
         }
     }
 }
@@ -140,7 +147,7 @@ impl CalendarAppearance {
     }
 }
 
-/// Per-calendar colour and thickness (1..=8). The default is the former
+/// Per-calendar colour and thickness (1..=16). The default is the former
 /// single provisional calendar style, so old views look unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarStyle {
@@ -231,24 +238,34 @@ impl CalendarStyleRecord {
     pub fn style(&self) -> CalendarStyle {
         CalendarStyle { color: self.color, thickness: self.thickness }
     }
+
+    /// Stable, provider-typed owner of this validated Yandex record. Google
+    /// style records are a separate storage branch (T-004) and are never
+    /// accepted by this Yandex-only validator.
+    pub fn owner(&self) -> Result<CalendarCollectionKey, &'static str> {
+        self.validate()?;
+        let principal = Url::parse(&self.principal).map_err(|_| "style principal")?;
+        let href = Url::parse(&self.href).map_err(|_| "style href")?;
+        let key = YandexCollectionKey::new(ProfileKey::yandex(&self.login), principal, href)
+            .map_err(|_| "style principal")?;
+        Ok(CalendarCollectionKey::Yandex(key))
+    }
 }
 
-/// One style entry exposed in the immutable view. Its principal is carried
-/// explicitly so a lookup can only match the same owner.
+/// One style entry exposed in the immutable view. Its key is the stable,
+/// provider-typed collection identity: Yandex keeps normalized login +
+/// principal + href, Google uses verified sub + calendarId. A lookup can only
+/// match the same owner; no fake URL or ProfileId exists for Google.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CalendarStyleView {
-    pub profile: ProfileId,
-    pub principal: Url,
-    pub href: Url,
+    pub key: CalendarCollectionKey,
     pub style: CalendarStyle,
 }
 
 impl fmt::Debug for CalendarStyleView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CalendarStyleView")
-            .field("profile", &self.profile)
-            .field("principal", &"<redacted>")
-            .field("href", &"<redacted>")
+            .field("key", &self.key)
             .field("style", &self.style)
             .finish()
     }
@@ -260,6 +277,29 @@ impl fmt::Debug for CalendarStyleView {
 pub struct CalendarAppearanceDraft {
     pub appearance: CalendarAppearance,
     pub collections: Vec<AppearanceCollectionDraft>,
+    /// Google rows bound to the transient live session target and to the
+    /// durable calendar key; never part of the saved appearance.
+    pub google_collections: Vec<GoogleAppearanceDraft>,
+}
+
+/// Dialog-owned draft of one Google calendar. The target carries the live
+/// session generation it was formed against (its durable part is the Google
+/// calendar key, sub + calendarId); dropping the row is the whole rollback.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GoogleAppearanceDraft {
+    pub target: CalendarCollectionTarget,
+    pub visible: bool,
+    pub style: CalendarStyle,
+}
+
+impl fmt::Debug for GoogleAppearanceDraft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleAppearanceDraft")
+            .field("target", &self.target)
+            .field("visible", &self.visible)
+            .field("style", &self.style)
+            .finish()
+    }
 }
 
 /// Draft values of one collection, tied to the exact live owner identity.
@@ -283,6 +323,7 @@ impl fmt::Debug for CalendarAppearanceDraft {
         f.debug_struct("CalendarAppearanceDraft")
             .field("appearance", &self.appearance)
             .field("collections", &self.collections.len())
+            .field("google_collections", &self.google_collections.len())
             .finish()
     }
 }
@@ -317,7 +358,23 @@ impl CalendarAppearanceDraft {
                 });
             }
         }
-        Self { appearance: view.appearance, collections }
+        let mut google_collections = Vec::new();
+        for account in &view.google_accounts {
+            for calendar in &account.calendars {
+                let key = calendar.collection_key(&account.account);
+                let Some(target) =
+                    CalendarCollectionTarget::new(account.calendar_session(), key.clone())
+                else {
+                    continue;
+                };
+                google_collections.push(GoogleAppearanceDraft {
+                    target,
+                    visible: calendar.visible,
+                    style: view.style_for_key(&key),
+                });
+            }
+        }
+        Self { appearance: view.appearance, collections, google_collections }
     }
 
     /// Find the draft row for a collection in this exact view identity.
@@ -338,6 +395,30 @@ impl CalendarAppearanceDraft {
                 && row.principal == profile.principal
                 && row.href == collection.href
         })
+    }
+
+    /// The draft row of one Google calendar in this exact live session. A row
+    /// formed before a reconnect has another generation and never matches the
+    /// same stable key of the new session.
+    pub fn google_row<'a>(
+        &'a self,
+        account: &GoogleAccountView,
+        calendar: &GoogleCalendarView,
+    ) -> Option<&'a GoogleAppearanceDraft> {
+        let key = calendar.collection_key(&account.account);
+        let target = CalendarCollectionTarget::new(account.calendar_session(), key)?;
+        self.google_collections.iter().find(|row| row.target == target)
+    }
+
+    /// Mutable Google draft row of this exact live session, if it exists.
+    pub fn google_row_mut<'a>(
+        &'a mut self,
+        account: &GoogleAccountView,
+        calendar: &GoogleCalendarView,
+    ) -> Option<&'a mut GoogleAppearanceDraft> {
+        let key = calendar.collection_key(&account.account);
+        let target = CalendarCollectionTarget::new(account.calendar_session(), key)?;
+        self.google_collections.iter_mut().find(|row| row.target == target)
     }
 
     /// Keep the draft aligned with the fresh view without losing edits: a
@@ -371,8 +452,35 @@ impl CalendarAppearanceDraft {
                     && row.href == old.href
             })
         });
+        let mut next_google = Vec::new();
+        for account in &view.google_accounts {
+            for calendar in &account.calendars {
+                let key = calendar.collection_key(&account.account);
+                let Some(target) =
+                    CalendarCollectionTarget::new(account.calendar_session(), key.clone())
+                else {
+                    continue;
+                };
+                if let Some(existing) =
+                    self.google_collections.iter().find(|row| row.target == target)
+                {
+                    next_google.push(existing.clone());
+                } else {
+                    next_google.push(GoogleAppearanceDraft {
+                        target,
+                        visible: calendar.visible,
+                        style: view.style_for_key(&key),
+                    });
+                }
+            }
+        }
+        let google_disappeared = self
+            .google_collections
+            .iter()
+            .any(|old| !next_google.iter().any(|row| row.target == old.target));
         self.collections = next;
-        disappeared
+        self.google_collections = next_google;
+        disappeared || google_disappeared
     }
 
     /// Build the one atomic update: the shared appearance plus only the
@@ -398,17 +506,51 @@ impl CalendarAppearanceDraft {
                 }
             }
         }
-        AppearanceUpdate { request: 0, appearance: self.appearance, collections }
+        let mut google_collections = Vec::new();
+        for account in &view.google_accounts {
+            let session = account.calendar_session();
+            for calendar in &account.calendars {
+                let key = calendar.collection_key(&account.account);
+                let Some(target) = CalendarCollectionTarget::new(session.clone(), key.clone())
+                else {
+                    continue;
+                };
+                let Some(row) = self.google_collections.iter().find(|row| row.target == target)
+                else {
+                    continue;
+                };
+                if calendar.visible != row.visible || view.style_for_key(&key) != row.style {
+                    google_collections.push(GoogleAppearanceUpdate {
+                        target,
+                        visible: row.visible,
+                        style: row.style,
+                    });
+                }
+            }
+        }
+        AppearanceUpdate {
+            request: 0,
+            appearance: self.appearance,
+            collections,
+            google_collections,
+        }
     }
 
     /// True when this draft references at least one identity of the view.
     pub fn covers_any(&self, view: &CalendarView) -> bool {
-        view.profiles.iter().any(|profile| {
+        let yandex = view.profiles.iter().any(|profile| {
             profile
                 .collections
                 .iter()
                 .any(|collection| self.row(profile, collection).is_some())
-        })
+        });
+        let google = view.google_accounts.iter().any(|account| {
+            account
+                .calendars
+                .iter()
+                .any(|calendar| self.google_row(account, calendar).is_some())
+        });
+        yandex || google
     }
 }
 
@@ -443,6 +585,30 @@ pub struct AppearanceUpdate {
     pub request: u64,
     pub appearance: CalendarAppearance,
     pub collections: Vec<CollectionAppearanceUpdate>,
+    /// Google collection changes of the same one atomic save. Their durable
+    /// part is only the Google calendar key (verified sub + calendarId); the
+    /// session generation is the transient staleness check of the coordinator.
+    pub google_collections: Vec<GoogleAppearanceUpdate>,
+}
+
+/// One Google collection change inside the one atomic appearance update. The
+/// target's session generation is checked against the live account by the
+/// coordinator; only its Google calendar key is durable.
+#[derive(Clone, PartialEq, Eq)]
+pub struct GoogleAppearanceUpdate {
+    pub target: CalendarCollectionTarget,
+    pub visible: bool,
+    pub style: CalendarStyle,
+}
+
+impl fmt::Debug for GoogleAppearanceUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GoogleAppearanceUpdate")
+            .field("target", &self.target)
+            .field("visible", &self.visible)
+            .field("style", &self.style)
+            .finish()
+    }
 }
 
 impl fmt::Debug for AppearanceUpdate {
@@ -451,6 +617,7 @@ impl fmt::Debug for AppearanceUpdate {
             .field("request", &self.request)
             .field("appearance", &self.appearance)
             .field("collections", &self.collections.len())
+            .field("google_collections", &self.google_collections.len())
             .finish()
     }
 }
@@ -482,6 +649,12 @@ impl fmt::Debug for AppearanceReceipt {
 }
 
 impl AppearanceUpdate {
+    /// True when this update carries no collection change at all (Yandex or
+    /// Google). The shared appearance may still differ.
+    pub fn has_no_collection_changes(&self) -> bool {
+        self.collections.is_empty() && self.google_collections.is_empty()
+    }
+
     /// A save is confirmed only when the immutable view, produced after the
     /// vault write, carries exactly these values for the same identities.
     /// Final command confirmation uses AppearanceReceipt instead: it also
@@ -501,21 +674,63 @@ impl AppearanceUpdate {
             collection.visible == change.visible
                 && view.style_for(profile, collection) == change.style
         })
+            && self.google_collections.iter().all(|change| {
+                let CalendarAccountKey::Google(account_key) = &change.target.session.account
+                else {
+                    return false;
+                };
+                let Some(account) = view.google_account(account_key) else {
+                    return false;
+                };
+                if !change.target.is_current(&account.calendar_session()) {
+                    return false;
+                }
+                let CalendarCollectionKey::Google(key) = &change.target.collection else {
+                    return false;
+                };
+                if key.account() != account_key {
+                    return false;
+                }
+                let Some(calendar) = account
+                    .calendars
+                    .iter()
+                    .find(|calendar| &calendar.calendar_id == key.calendar_id())
+                else {
+                    return false;
+                };
+                calendar.visible == change.visible
+                    && view.style_for_key(&change.target.collection) == change.style
+            })
     }
 }
 
 impl CalendarView {
-    /// Saved style of a collection, or the default style. The lookup requires
-    /// the profile id, its bound principal and the href to match; a moved
-    /// principal therefore never inherits the style of the previous owner.
+    /// Saved style of a Yandex collection, or the default style. The lookup
+    /// goes through the provider-typed stable key (normalized login +
+    /// principal + href); a moved principal is another key and never
+    /// inherits the style of the previous owner.
     pub fn style_for(&self, profile: &ProfileView, collection: &CollectionView) -> CalendarStyle {
-        let Some(id) = profile.profile else { return CalendarStyle::default() };
-        let Some(principal) = profile.principal.as_ref() else { return CalendarStyle::default() };
+        if profile.profile.is_none() {
+            return CalendarStyle::default();
+        }
+        let Some(principal) = profile.principal.clone() else {
+            return CalendarStyle::default();
+        };
+        let Ok(key) = YandexCollectionKey::new(profile.key.clone(), principal, collection.href.clone())
+        else {
+            return CalendarStyle::default();
+        };
+        self.style_for_key(&CalendarCollectionKey::Yandex(key))
+    }
+
+    /// Saved style of any provider-typed collection key, or the default
+    /// style. This is the shared lookup for T-005/T-006: a Google style is
+    /// found by its stable account (sub) + calendarId key and never by a
+    /// fabricated Yandex URL or ProfileId.
+    pub fn style_for_key(&self, key: &CalendarCollectionKey) -> CalendarStyle {
         self.styles
             .iter()
-            .find(|entry| {
-                entry.profile == id && entry.href == collection.href && &entry.principal == principal
-            })
+            .find(|entry| &entry.key == key)
             .map(|entry| entry.style)
             .unwrap_or_default()
     }
@@ -545,20 +760,46 @@ impl CalendarView {
                     if owner_principal != owner {
                         continue;
                     }
-                    if let Some(entry) = styles.iter_mut().find(|entry| {
-                        entry.profile == id
-                            && entry.href == collection.href
-                            && &entry.principal == owner_principal
-                    }) {
+                    let Ok(stable) = YandexCollectionKey::new(
+                        key.clone(),
+                        owner_principal.clone(),
+                        collection.href.clone(),
+                    ) else {
+                        continue;
+                    };
+                    let stable = CalendarCollectionKey::Yandex(stable);
+                    if let Some(entry) = styles.iter_mut().find(|entry| entry.key == stable) {
                         entry.style = row.style;
                     } else if row.style != CalendarStyle::default() {
                         styles.push(CalendarStyleView {
-                            profile: id,
-                            principal: owner_principal.clone(),
-                            href: collection.href.clone(),
+                            key: stable,
                             style: row.style,
                         });
                     }
+                }
+            }
+        }
+        for account in &mut view.google_accounts {
+            let session = account.calendar_session();
+            let account_key = account.account.clone();
+            for calendar in &mut account.calendars {
+                let key = CalendarCollectionKey::Google(GoogleCalendarKey::new(
+                    account_key.clone(),
+                    calendar.calendar_id.clone(),
+                ));
+                let Some(target) = CalendarCollectionTarget::new(session.clone(), key.clone())
+                else {
+                    continue;
+                };
+                let Some(row) = draft.google_collections.iter().find(|row| row.target == target)
+                else {
+                    continue;
+                };
+                calendar.visible = row.visible;
+                if let Some(entry) = styles.iter_mut().find(|entry| entry.key == key) {
+                    entry.style = row.style;
+                } else if row.style != CalendarStyle::default() {
+                    styles.push(CalendarStyleView { key, style: row.style });
                 }
             }
         }
@@ -570,6 +811,248 @@ impl CalendarView {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    use super::super::coordinator::{
+        GoogleAccountView, GoogleCalendarView, SnapshotView,
+    };
+    use super::super::google_store::GoogleAuthState;
+    use super::super::identity::{
+        GoogleAccountKey, GoogleCalendarId, GoogleCalendarKey, GoogleSub, SessionGeneration,
+    };
+
+    struct NoTransport;
+
+    impl w_clock_calendar::Transport for NoTransport {
+        fn send(
+            &self,
+            _request: &w_clock_calendar::HttpRequest,
+        ) -> Result<w_clock_calendar::HttpResponse, w_clock_calendar::TransportError> {
+            Err(w_clock_calendar::TransportError::Other)
+        }
+    }
+
+    fn yandex_id() -> ProfileId {
+        let mut store = w_clock_calendar::CalendarStore::new(std::sync::Arc::new(NoTransport));
+        store.login(
+            w_clock_calendar::Credentials::new("alice@example.test", "fixture-app-password").unwrap(),
+        )
+    }
+
+    fn yandex_profile(id: ProfileId) -> ProfileView {
+        let principal = Url::parse("https://caldav.yandex.ru/principals/alice%40example.test/").unwrap();
+        let href = Url::parse("https://caldav.yandex.ru/calendars/alice%40example.test/main/").unwrap();
+        ProfileView {
+            key: ProfileKey::yandex("alice@example.test"),
+            profile: Some(id),
+            principal: Some(principal),
+            paused: false,
+            interval_minutes: 5,
+            deleting: false,
+            authorized: true,
+            recovering: false,
+            in_flight: false,
+            next_refresh_at: None,
+            retry_after_until: None,
+            last_attempt_at: None,
+            last_error: None,
+            storage_error: None,
+            collections: vec![CollectionView {
+                href,
+                display_name: None,
+                selected: true,
+                visible: true,
+                forbidden: false,
+                status: super::super::coordinator::CollectionStatus::Ready,
+                last_attempt_at: None,
+                last_success_at: None,
+                last_success_age: None,
+                error: None,
+                next_attempt_at: None,
+                snapshot: Some(SnapshotView {
+                    fetched_at: std::time::UNIX_EPOCH,
+                    events: std::sync::Arc::from(Vec::new()),
+                }),
+            }],
+        }
+    }
+
+    fn google_account_view(sub: &str, generation: u64, ids: &[&str]) -> GoogleAccountView {
+        GoogleAccountView {
+            account: GoogleAccountKey::new(GoogleSub::new(sub).unwrap()),
+            session: SessionGeneration::new(generation),
+            calendars: ids
+                .iter()
+                .map(|id| GoogleCalendarView {
+                    calendar_id: GoogleCalendarId::new(*id).unwrap(),
+                    display_name: Some(format!("Google {id}")),
+                    primary: false,
+                    selected: true,
+                    visible: true,
+                    week: None,
+                    instances: std::sync::Arc::from(Vec::new()),
+                    status: super::super::coordinator::CollectionStatus::Ready,
+                    last_attempt_at: None,
+                    last_success_at: None,
+                    last_success_age: None,
+                    error: None,
+                    next_attempt_at: None,
+                })
+                .collect(),
+            auth_state: GoogleAuthState::Active,
+            paused: false,
+            interval_minutes: 5,
+            deleting: false,
+            in_flight: false,
+            last_attempt_at: None,
+            last_full_success: None,
+            last_full_success_age: None,
+            next_refresh_at: None,
+            retry_after_until: None,
+            error: None,
+            storage_error: None,
+        }
+    }
+
+    fn mixed_draft_view() -> CalendarView {
+        let id = yandex_id();
+        CalendarView {
+            version: 9,
+            sampled_at: std::time::UNIX_EPOCH,
+            zone: None,
+            appearance: CalendarAppearance::default(),
+            styles: Vec::new(),
+            appearance_receipt: None,
+            profiles: vec![yandex_profile(id)],
+            google_accounts: vec![google_account_view("SEGRET-SUB-A", 2, &["SEGRET-cal-main", "SEGRET-cal-other"])],
+            notice: None,
+        }
+    }
+
+    fn google_key(view: &CalendarView, id: &str) -> CalendarCollectionKey {
+        CalendarCollectionKey::Google(GoogleCalendarKey::new(
+            view.google_accounts[0].account.clone(),
+            GoogleCalendarId::new(id).unwrap(),
+        ))
+    }
+
+    #[test]
+    fn mixed_google_and_yandex_draft_previews_and_builds_one_atomic_update() {
+        let mut view = mixed_draft_view();
+        let yandex_key = YandexCollectionKey::new(
+            view.profiles[0].key.clone(),
+            view.profiles[0].principal.clone().unwrap(),
+            view.profiles[0].collections[0].href.clone(),
+        )
+        .unwrap();
+        view.styles.push(CalendarStyleView {
+            key: CalendarCollectionKey::Yandex(yandex_key),
+            style: CalendarStyle::new([20, 21, 22], 3),
+        });
+        view.styles.push(CalendarStyleView {
+            key: google_key(&view, "SEGRET-cal-main"),
+            style: CalendarStyle::new([4, 5, 6], 6),
+        });
+
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        assert_eq!(draft.collections.len(), 1);
+        assert_eq!(draft.google_collections.len(), 2);
+        assert_eq!(draft.google_collections[0].style, CalendarStyle::new([4, 5, 6], 6));
+        assert_eq!(draft.google_collections[1].style, CalendarStyle::default());
+        assert!(draft.google_collections.iter().all(|row| row.target.session.generation == SessionGeneration::new(2)));
+
+        draft.appearance = CalendarAppearance { gap: 8, weekdays: WeekdaysPlacement::Outside };
+        draft.collections[0].visible = false;
+        draft.collections[0].style = CalendarStyle::new([7, 7, 7], 8);
+        {
+            let account = &view.google_accounts[0];
+            let calendar = &account.calendars[0];
+            let row = draft.google_row_mut(account, calendar).expect("google draft row");
+            row.visible = false;
+            row.style = CalendarStyle::new([1, 2, 3], 5);
+        }
+        assert!(draft.google_row(&view.google_accounts[0], &view.google_accounts[0].calendars[0]).is_some());
+        assert!(draft.covers_any(&view));
+
+        let preview = view.with_appearance_draft(&draft);
+        assert_eq!(preview.appearance.gap, 8);
+        assert_eq!(preview.appearance.weekdays, WeekdaysPlacement::Outside);
+        assert!(!preview.profiles[0].collections[0].visible);
+        assert_eq!(
+            preview.style_for(&preview.profiles[0], &preview.profiles[0].collections[0]),
+            CalendarStyle::new([7, 7, 7], 8)
+        );
+        assert!(!preview.google_accounts[0].calendars[0].visible);
+        assert_eq!(
+            preview.style_for_key(&google_key(&view, "SEGRET-cal-main")),
+            CalendarStyle::new([1, 2, 3], 5)
+        );
+        assert!(preview.google_accounts[0].calendars[1].visible);
+        assert_eq!(
+            preview.style_for_key(&google_key(&view, "SEGRET-cal-other")),
+            CalendarStyle::default()
+        );
+        // The saved view is never mutated by building a preview.
+        assert_eq!(view.appearance.gap, 2);
+        assert!(view.profiles[0].collections[0].visible);
+        assert_eq!(
+            view.style_for(&view.profiles[0], &view.profiles[0].collections[0]),
+            CalendarStyle::new([20, 21, 22], 3)
+        );
+        assert!(view.google_accounts[0].calendars[0].visible);
+        assert_eq!(
+            view.style_for_key(&google_key(&view, "SEGRET-cal-main")),
+            CalendarStyle::new([4, 5, 6], 6)
+        );
+
+        let update = draft.build_update(&view);
+        assert_eq!(update.appearance, draft.appearance);
+        assert_eq!(update.collections.len(), 1);
+        assert_eq!(update.google_collections.len(), 1);
+        assert_eq!(update.google_collections[0].target.collection, google_key(&view, "SEGRET-cal-main"));
+        assert!(!update.google_collections[0].visible);
+        assert_eq!(update.google_collections[0].style, CalendarStyle::new([1, 2, 3], 5));
+        assert!(!update.has_no_collection_changes());
+        assert!(!update.matches_view(&view));
+        assert!(update.matches_view(&preview));
+        let debug = format!("{:?} {:?} {:?}", update, draft, update.google_collections[0]);
+        for secret in ["SEGRET-SUB-A", "SEGRET-cal-main", "cal-main", "sub-A"] {
+            assert!(!debug.contains(secret), "{secret} leaked through Debug: {debug}");
+        }
+    }
+
+    #[test]
+    fn google_draft_rows_are_transient_when_the_session_generation_changes() {
+        let view = mixed_draft_view();
+        let mut draft = CalendarAppearanceDraft::from_view(&view);
+        assert_eq!(draft.google_collections.len(), 2);
+        draft.google_collections[0].visible = false;
+        draft.google_collections[0].style = CalendarStyle::new([9, 9, 9], 8);
+        let update = draft.build_update(&view);
+        assert_eq!(update.google_collections.len(), 1);
+        assert!(update.matches_view(&view.with_appearance_draft(&draft)));
+
+        let mut reconnected = view.clone();
+        reconnected.google_accounts[0].session = SessionGeneration::new(3);
+        // The whole stale draft row is skipped: it is tied to the old
+        // generation, neither previewed nor included in an update.
+        assert!(draft.build_update(&reconnected).google_collections.is_empty());
+        assert!(!update.matches_view(&reconnected));
+        let preview = reconnected.with_appearance_draft(&draft);
+        assert!(preview.google_accounts[0].calendars[0].visible);
+        assert_eq!(
+            preview.style_for_key(&google_key(&view, "SEGRET-cal-main")),
+            CalendarStyle::default()
+        );
+        let mut stale = draft.clone();
+        assert!(stale.reconcile_with_view(&reconnected));
+        assert!(stale
+            .google_collections
+            .iter()
+            .all(|row| row.target.session.generation == SessionGeneration::new(3)));
+        assert!(stale.google_collections.iter().all(|row| row.visible));
+        assert!(stale.build_update(&reconnected).google_collections.is_empty());
+    }
+
 
     #[test]
     fn defaults_are_gap_two_inside_and_the_plain_blue_thickness_four() {
@@ -592,8 +1075,10 @@ pub(super) mod tests {
         assert_eq!(CalendarAppearance { gap: 255, weekdays: WeekdaysPlacement::Inside }.validate(), Err(AppearanceError::Gap(255)));
         assert!(CalendarStyle::new([1, 2, 3], 1).validate().is_ok());
         assert!(CalendarStyle::new([1, 2, 3], 8).validate().is_ok());
+        assert!(CalendarStyle::new([1, 2, 3], 16).validate().is_ok());
         assert_eq!(CalendarStyle::new([1, 2, 3], 0).validate(), Err(AppearanceError::Thickness(0)));
-        assert_eq!(CalendarStyle::new([1, 2, 3], 9).validate(), Err(AppearanceError::Thickness(9)));
+        assert_eq!(CalendarStyle::new([1, 2, 3], 9).validate(), Ok(CalendarStyle::new([1, 2, 3], 9)));
+        assert_eq!(CalendarStyle::new([1, 2, 3], 17).validate(), Err(AppearanceError::Thickness(17)));
     }
 
     #[test]
@@ -625,8 +1110,10 @@ pub(super) mod tests {
         record.href = "http://caldav.yandex.ru/calendars/a/".to_owned();
         assert_eq!(record.validate(), Err("style href"));
         let mut record = valid_record();
-        record.thickness = 9;
+        record.thickness = 17;
         assert_eq!(record.validate(), Err("style thickness"));
+        record.thickness = 16;
+        assert!(record.validate().is_ok());
     }
 
     fn valid_record() -> CalendarStyleRecord {

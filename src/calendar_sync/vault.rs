@@ -59,16 +59,21 @@ use w_clock_calendar::{
 
 use super::appearance::{AppearanceUpdate, CalendarAppearance, CalendarStyleRecord};
 use super::dpapi;
+use super::google_store::{GoogleState, GoogleStateRecord};
 
 /// File name of the single calendar envelope inside the w-clock storage
 /// directory. It is deliberately different from every schedule file.
 pub const VAULT_FILE_NAME: &str = "calendar-vault.bin";
-/// Version of the outer vault envelope. Version 2 adds optional appearance
-/// settings and per-calendar styles; a version 1 envelope is still read with
-/// their defaults (gap 2, days inside, default calendar style).
-pub const VAULT_VERSION: u32 = 2;
+/// Version of the outer vault envelope. Version 2 added optional appearance
+/// settings and per-calendar styles; version 3 adds the separate Google
+/// branch. Older envelopes are read with their defaults and written as the
+/// current version only on the first real mutation.
+pub const VAULT_VERSION: u32 = 3;
 /// The previous envelope version accepted for backward compatibility.
 pub const LEGACY_VAULT_VERSION: u32 = 1;
+/// Version 2 (appearance + Yandex styles), still accepted read-only until the
+/// first needed write upgrades the envelope.
+pub const LEGACY_APPEARANCE_VAULT_VERSION: u32 = 2;
 /// Per-account automatic refresh interval used for a new profile.
 pub const DEFAULT_INTERVAL_MINUTES: u32 = 5;
 /// Lowest accepted refresh interval.
@@ -186,6 +191,11 @@ struct VaultEnvelope {
     /// version 1: an empty list.
     #[serde(default)]
     styles: Vec<CalendarStyleRecord>,
+    /// Separate Google branch. Required in version 3 (an absent field is a
+    /// damaged envelope, never silently an empty state). Versions 1 and 2
+    /// may omit it or carry only an empty branch for compatibility.
+    #[serde(default)]
+    google: Option<GoogleStateRecord>,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +245,23 @@ pub enum VaultError {
     DeletionPending,
     /// There is no pending deletion for this profile.
     NotDeleting,
+    /// A Google account (verified sub) is not present in the vault.
+    UnknownGoogleAccount,
+    /// The Google account has a pending deletion; retry the deletion.
+    GoogleDeletionPending,
+    /// There is no pending Google deletion for this account.
+    GoogleNotDeleting,
+    /// The Google calendar id is not present in that account.
+    UnknownGoogleCalendar,
+    /// The Google account needs a new interactive sign-in before any request
+    /// or refresh ticket can be issued.
+    GoogleLoginRequired,
+    /// Tokens or a refresh answer belong to another client id or verified sub.
+    GoogleTokenBinding,
+    /// The Google ticket is stale, already consumed or from another vault.
+    GoogleStaleTicket,
+    /// A Google value was refused; the static label names only a category.
+    GoogleInvalid(&'static str),
 }
 
 impl fmt::Display for VaultError {
@@ -285,6 +312,28 @@ impl fmt::Display for VaultError {
             }
             VaultError::NotDeleting => {
                 f.write_str("Для профиля календаря нет незавершённого удаления.")
+            }
+            VaultError::UnknownGoogleAccount => f.write_str("Аккаунт Google не найден в хранилище."),
+            VaultError::GoogleDeletionPending => {
+                f.write_str("Удаление аккаунта Google не завершено; повторите удаление.")
+            }
+            VaultError::GoogleNotDeleting => {
+                f.write_str("Для аккаунта Google нет незавершённого удаления.")
+            }
+            VaultError::UnknownGoogleCalendar => {
+                f.write_str("Календарь Google не найден в хранилище.")
+            }
+            VaultError::GoogleLoginRequired => {
+                f.write_str("Нужен повторный вход в аккаунт Google.")
+            }
+            VaultError::GoogleTokenBinding => {
+                f.write_str("Токены Google относятся к другому клиенту или аккаунту.")
+            }
+            VaultError::GoogleStaleTicket => {
+                f.write_str("Устаревший результат Google отклонён.")
+            }
+            VaultError::GoogleInvalid(label) => {
+                write!(f, "Недопустимые данные Google: {label}.")
             }
         }
     }
@@ -346,6 +395,8 @@ pub struct CalendarVault {
     pub(super) appearance: CalendarAppearance,
     /// Per-calendar styles bound to provider+login+principal+href.
     pub(super) styles: Vec<CalendarStyleRecord>,
+    /// The separate Google branch of the same encrypted envelope.
+    pub(super) google: GoogleState,
     pub(super) temp_sequence: u64,
     /// Exclusive single-writer guard; released when the vault is dropped.
     lock: File,
@@ -386,6 +437,7 @@ impl CalendarVault {
                 meta: BTreeMap::new(),
                 appearance: CalendarAppearance::default(),
                 styles: Vec::new(),
+                google: GoogleState::default(),
                 temp_sequence: 0,
                 lock,
             }),
@@ -412,6 +464,7 @@ impl CalendarVault {
         if !(LEGACY_VAULT_VERSION..=VAULT_VERSION).contains(&probe.version) {
             return Err(VaultError::UnsupportedVersion(probe.version));
         }
+        let version = probe.version;
         let envelope: VaultEnvelope = serde_json::from_slice(&plaintext)
             .map_err(|_| VaultError::Envelope("malformed envelope"))?;
         let appearance = envelope
@@ -430,6 +483,21 @@ impl CalendarVault {
                 return Err(VaultError::Envelope("duplicate style"));
             }
         }
+
+        // The Google branch is decoded with full validation; its unfinished
+        // calendar loads drop only their own snapshots (read-only recovery),
+        // never the token-rotation marker and never the Yandex store.
+        let mut google = match (version, envelope.google) {
+            (VAULT_VERSION, Some(google)) => google.into_state().map_err(VaultError::Envelope)?,
+            (VAULT_VERSION, None) => {
+                return Err(VaultError::Envelope("missing google branch"))
+            }
+            (_, Some(google)) if !google.is_empty() => {
+                return Err(VaultError::Envelope("google branch in legacy envelope"))
+            }
+            _ => GoogleState::default(),
+        };
+        google.recover_after_open();
 
         let export = StoreExport::from_bytes(envelope.store.as_bytes())
             .map_err(VaultError::InvalidStore)?;
@@ -507,6 +575,7 @@ impl CalendarVault {
             meta,
             appearance,
             styles,
+            google,
             temp_sequence: 0,
             lock,
         })
@@ -722,14 +791,28 @@ impl CalendarVault {
                 thickness: change.style.thickness,
             });
         }
+        // The Google part of the same appearance update is staged on the same
+        // candidate envelope: visibility + style only, keyed by the durable
+        // Google calendar key; the transient session generation is checked by
+        // the coordinator before this one atomic write is called.
+        let mut google = self.google.clone();
+        google.apply_appearance(&update.google_collections)?;
         sort_styles(&mut next_styles);
-        // The only publish: save_state_with encrypts and atomically replaces the
-        // envelope; the in-memory appearance/store/styles change only after Ok.
+        // The only publish: save_state_all encrypts and atomically replaces the
+        // envelope; the in-memory appearance/store/styles/google change only
+        // after Ok.
         let meta = self.meta.clone();
-        self.save_state_with(&candidate, &meta, update.appearance, next_styles.clone())?;
+        self.save_state_all(
+            &candidate,
+            &meta,
+            update.appearance,
+            next_styles.clone(),
+            &google,
+        )?;
         self.store = candidate;
         self.appearance = update.appearance;
         self.styles = next_styles;
+        self.google = google;
         Ok(())
     }
 
@@ -1017,7 +1100,30 @@ impl CalendarVault {
         appearance: CalendarAppearance,
         styles: Vec<CalendarStyleRecord>,
     ) -> Result<(), VaultError> {
-        let plaintext = encode_envelope(store, meta, appearance, &styles)?;
+        let google = self.google.clone();
+        self.save_state_all(store, meta, appearance, styles, &google)
+    }
+
+    /// Persist the current Yandex/appearance/styles together with an explicit
+    /// Google branch. Google transactions stage their candidate state this way
+    /// and publish it in memory only after the replacement succeeded.
+    pub(super) fn save_with_google(&mut self, google: &GoogleState) -> Result<(), VaultError> {
+        let store = self.store.clone();
+        let meta = self.meta.clone();
+        let appearance = self.appearance;
+        let styles = self.styles.clone();
+        self.save_state_all(&store, &meta, appearance, styles, google)
+    }
+
+    fn save_state_all(
+        &mut self,
+        store: &CalendarStore,
+        meta: &BTreeMap<ProfileKey, ProfileMeta>,
+        appearance: CalendarAppearance,
+        styles: Vec<CalendarStyleRecord>,
+        google: &GoogleState,
+    ) -> Result<(), VaultError> {
+        let plaintext = encode_envelope_with_google(store, meta, appearance, &styles, google)?;
         let ciphertext = dpapi::protect(&plaintext).map_err(VaultError::DpapiEncrypt)?;
         let sequence = self.temp_sequence;
         self.temp_sequence = self.temp_sequence.wrapping_add(1);
@@ -1084,14 +1190,33 @@ pub(super) fn encode_envelope(
     appearance: CalendarAppearance,
     styles: &[CalendarStyleRecord],
 ) -> Result<Vec<u8>, VaultError> {
+    encode_envelope_with_google(
+        store,
+        meta,
+        appearance,
+        styles,
+        &GoogleState::default(),
+    )
+}
+
+/// Encode the complete version 3 envelope with the Google branch.
+pub(super) fn encode_envelope_with_google(
+    store: &CalendarStore,
+    meta: &BTreeMap<ProfileKey, ProfileMeta>,
+    appearance: CalendarAppearance,
+    styles: &[CalendarStyleRecord],
+    google: &GoogleState,
+) -> Result<Vec<u8>, VaultError> {
     let store_export = store.export_state();
     let store_text = String::from_utf8(store_export.to_bytes()).map_err(|_| VaultError::Encode)?;
+    let google_record = google.to_record().map_err(VaultError::GoogleInvalid)?;
     let envelope = VaultEnvelope {
         version: VAULT_VERSION,
         store: store_text,
         profiles: meta.values().cloned().collect(),
         appearance,
         styles: styles.to_vec(),
+        google: Some(google_record),
     };
     serde_json::to_vec(&envelope).map_err(|_| VaultError::Encode)
 }

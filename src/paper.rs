@@ -38,7 +38,7 @@
 //   HourTick - one of exactly 168 hour positions.
 //   PointerLayout - red pointer strokes and its tip.
 //   DemoArc - demo-interval ring arc.
-//   RingLayer - one visible ring: sRGB colour, thickness 1..=8 at D=640 and half-open week-minute ranges.
+//   RingLayer - one visible ring: sRGB colour, thickness 1..=16 at D=640 and half-open week-minute ranges.
 //   RingCaption - optional centre name and countdown state line of the selected ring.
 //   RingOverlay - visible rings top (outermost) first plus the optional countdown caption.
 //   RingLayout - measured ring band: layer_index, colour, thickness, drawn width, centreline/inner/outer radius and merged ranges.
@@ -363,7 +363,7 @@ pub struct DemoArc {
 }
 
 /// One visible schedule ring as plain renderer input. Colours are sRGB;
-/// thickness is 1..=8 in logical pixels at base diameter 640 and scales with
+/// thickness is 1..=16 in logical pixels at base diameter 640 and scales with
 /// the base diameter. Ranges are half-open week-minute pairs `(start, end)` in
 /// `0..=10080`, clockwise from Monday 00:00; a range that wraps the week seam
 /// is split by the caller. These are the plain week-minute pairs produced by
@@ -591,7 +591,7 @@ pub enum RenderError {
     InvalidDiameter(f32),
     /// The composition could not be laid out without clipping/overlap.
     LayoutOverflow(&'static str),
-    /// One ring layer is malformed: thickness outside 1..=8 or a bad range.
+    /// One ring layer is malformed: thickness outside 1..=16 or a bad range.
     InvalidRing { index: usize, reason: &'static str },
     /// The shared ring gap is outside `RING_GAP_MIN..=RING_GAP_MAX`.
     InvalidGap(u8),
@@ -892,10 +892,10 @@ impl RingOverlay {
 }
 
 fn validate_ring_layer(ring: &RingLayer, index: usize) -> Result<(), RenderError> {
-    if !(1..=8).contains(&ring.thickness) {
+    if !(1..=16).contains(&ring.thickness) {
         return Err(RenderError::InvalidRing {
             index,
-            reason: "thickness must be 1..=8 at diameter 640",
+            reason: "thickness must be 1..=16 at diameter 640",
         });
     }
     for &(start, end) in &ring.active_ranges {

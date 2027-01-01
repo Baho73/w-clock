@@ -11,7 +11,7 @@
     </GD-MAIN>
     <GD-CALENDAR>
       <Path>graph/calendar.xml</Path>
-      <Owns><M-CALENDAR /><M-CALENDAR-SYNC /></Owns>
+      <Owns><M-CALENDAR /><M-CALENDAR-SYNC /><M-GOOGLE /></Owns>
     </GD-CALENDAR>
   </GraphDocuments>
 </GraceGraphIndex>

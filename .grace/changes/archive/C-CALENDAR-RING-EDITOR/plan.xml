@@ -1,0 +1,31 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-CALENDAR-RING-EDITOR>
+    <IntentSummary>Перенести управление цветом и толщиной календарных колец в окно «Расписания…» и сделать так, чтобы изменение сразу показывалось на часах. Использовать существующую геометрию, черновики и атомарное сохранение. Один Flash последовательно; ведущий принимает, ревьюит и обновляет durable GRACE. Только локальные фикстуры, без сети и реальных аккаунтов.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>M-PAPER</Value><Value>M-CALENDAR-SYNC</Value><Value>src/rings_dialog.rs</Value><Value>src/calendar_dialog.rs</Value><Value>src/calendar_sync/appearance.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-WINDOW</Value><Value>src/rings_dialog.rs</Value></MustExist>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify><MustVerify><Module>M-PAPER</Module></MustVerify><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --locked --release</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /></GraphAnchors><VerificationAnchors><V-M-WINDOW /></VerificationAnchors><GraphDocuments><GD-MAIN /></GraphDocuments><VerificationDocuments><VD-MAIN /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><File>src/rings_dialog.rs</File><File>src/main.rs</File><File>src/calendar_dialog.rs</File><Glob>src/calendar_dialog/**</Glob><Glob>tests/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Объединить календарные кольца со списком «Расписаний»</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>Внутри rings_dialog добавить черновик оформления календарей и строки календарных колец из текущего CalendarView (Яндекс и Google) после локальных. Строка содержит безопасное имя календаря и владельца; управляет только парой цвет/толщина из CalendarAppearanceDraft, не меняет видимость и не создаёт события. Выбор одной строки в списке; локальные операции доступны только при выбранной локальной строке. Без календарных данных список и его операции работают как раньше.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock rings_dialog</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Немедленный предпросмотр и общее применение</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Любое изменение цвета или толщины календарной строки (1–8, без клампинга) сразу проходит общий путь предпросмотра вместе с текущим локальным черновиком; провал показывает причину и сохраняет предыдущее принятое значение. Новый preview-helper не должен терять черновик календаря, принятый вариант и вид после успешного кадра; отмена/Esc/крестик убирают оба черновика. «Применить» сохраняет локальный список прежним путём и отправляет AppearanceUpdate только для изменённых календарных стилей с новым request id; успех подтверждает receipt/new view, ошибка остаётся видимой и не даёт ложного успеха. Пустой набор и случай без изменений обрабатываются без лишней записи. Повтор после ошибки безопасен. При открытии модального редактора не остаётся второго независимого черновика из окна «Календари».</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Убрать дублирование из «Календарей» и завершить проверки</Title><DependsOn>T-002</DependsOn>
+        <AcceptanceCriteria><Criterion>В окне «Календари» удалить/скрыть дублирующие управление цветом и толщиной выбранного календаря; оставить понятную подсказку про «Расписания…», видимость, зазор и дни недели без регрессии. Обновить/добавить тесты rings_dialog, main и calendar_dialog: календарные/локальные строки, выбор, цвет, толщина 1–8, отмена, ошибка предпросмотра, сохранение стиля и отсутствие изменений видимости/событий. Полный набор тестов приложения и библиотеки и релизная сборка Windows x64 проходят. Ручной сценарий описать в отчёте: ПКМ → Расписания, выбрать календарь, изменить цвет/ширину, предпросмотр, отмена, повтор, Применить, перезапуск.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-003>
+    </ImplementationPlan>
+  </C-CALENDAR-RING-EDITOR>
+</GraceChangePlan>

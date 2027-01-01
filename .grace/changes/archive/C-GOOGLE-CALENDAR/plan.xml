@@ -1,0 +1,62 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-GOOGLE-CALENDAR>
+    <IntentSummary>Добавить Google к принятому Яндексу, не заменяя общую геометрию. Библиотека calendar остаётся только для Яндекса, её тесты — регрессия. M-WEEK и M-SCHEDULE проверяются без правок. Один Flash за раз, ведущий проверяет каждую задачу. Только локальные фикстуры, без реальных ключей и внешних действий.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>M-PAPER</Value><Value>M-CALENDAR-SYNC</Value><Value>src/calendar_sync.rs</Value><Value>src/calendar_dialog.rs</Value><Value>schedule/google-brief.md</Value></MustExist></BaselineAssertions>
+    <TargetAssertions>
+      <MustExist><Value>src/google.rs</Value><Value>M-GOOGLE</Value><Value>V-M-GOOGLE</Value></MustExist>
+      <MustVerify><Module>M-WEEK</Module></MustVerify>
+      <MustVerify><Module>M-SCHEDULE</Module></MustVerify>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify>
+      <MustVerify><Module>M-PAPER</Module></MustVerify>
+      <MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustVerify><Module>M-GOOGLE</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --locked --release</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /><M-PAPER /><M-GOOGLE /><M-CALENDAR-SYNC /></GraphAnchors><VerificationAnchors><V-M-WINDOW /><V-M-PAPER /><V-M-GOOGLE /><V-M-CALENDAR-SYNC /></VerificationAnchors><GraphDocuments><GD-MAIN /><GD-CALENDAR /></GraphDocuments><VerificationDocuments><VD-MAIN /><VD-CALENDAR /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><File>Cargo.toml</File><File>Cargo.lock</File><File>src/main.rs</File><File>src/google.rs</File><Glob>src/google/**</Glob><File>src/calendar_sync.rs</File><Glob>src/calendar_sync/**</Glob><File>src/calendar_dialog.rs</File><Glob>src/calendar_dialog/**</Glob><Glob>tests/**</Glob><File>schedule/google-setup.md</File></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Разделить идентичность поставщиков</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>В calendar_sync определить общий контракт CalendarView, команд, стилей, индекса и датированных экземпляров для T-005 и T-006. Типизированные варианты Яндекс и Google, без поддельных URL или ProfileId. Постоянный ключ Google: provider + проверенный sub + calendarId, clientId привязывает токены, поколение сеанса только отсекает запоздалые результаты и черновики. Сохранить ключи и валидацию Яндекса. Google sub и calendarId непрозрачны, регистр значим; не применять нормализацию логина Яндекса. Проверить одинаковые ID и старые команды после переподключения. Не менять CalDAV и формат расписаний.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Вход Google Desktop</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>src/google.rs: конфигурация Desktop вне репозитория и демо, без неё понятное сообщение, Яндекс работает. Системный браузер только по команде; одноразовые случайные state и PKCE S256, временный 127.0.0.1, строгие Host, путь и параметры, срок и отмена. Только openid, calendar.calendarlist.readonly и calendar.events.readonly. Обмен кода и проверка sub через HTTPS UserInfo с выданным токеном, не из непроверенного JWT. При повторном входе требовать ожидаемый sub, первый вход без refresh_token не сохранять, прежний токен допустим только для того же клиента и sub. Проверить отказ, несовпадение state, повтор callback, отсутствие прав, offline refresh и ротацию без потери действующего refresh_token при его отсутствии в ответе. Фиксированные HTTPS endpoints, без редиректов, ограниченные ответы и таймауты; никаких токенов, URL входа и тел в диагностике. Тесты через подмены, без браузера и сети.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Чтение Calendar API v3</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Подменяемый транспорт. Все страницы calendarList и events.list с singleEvents=true, timeMin/timeMax RFC3339, timeZone, безопасным кодированием ID и pageToken. Ограничить размер, число страниц и циклы. Проверить неполную страницу, исключения и отмены, ключ Google (аккаунт, календарь, event.id), не iCalUID, даты с исключённым концом, полуночные и многодневные интервалы, DST, пересечение недели. Не путать квотный 403 с потерей прав.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-003>
+      <T-004>
+        <Title>Хранение аккаунтов Google</Title><DependsOn>T-001, T-002, T-003</DependsOn>
+        <AcceptanceCriteria><Criterion>Конверт DPAPI CurrentUser v3 с отдельной веткой Google; внутренний StoreExport v1 только Яндекс. Миграция v1 и v2 при первой нужной записи, не при чтении. Сохранить стили и выбор. Проверить обе миграции, неизменность шифротекста до успешной замены, отсутствие токенов и содержания в логах, Debug и пользовательском экспорте. Отключение локальное, без отзыва разрешений других приложений в Google. Один писатель, атомарная замена, без открытых временных файлов. Привязать токены к клиенту и sub, снимки к sub, calendarId, зоне и границам. Проверить повреждение, повторный вход, сбой записи и перезапуск, отзыв, незавершённость, удаление только выбранного аккаунта; не подтверждать до записи.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-004>
+      <T-005>
+        <Title>Фоновая синхронизация и публикация</Title><DependsOn>T-004</DependsOn>
+        <AcceptanceCriteria><Criterion>Общий владелец состояния и ограниченные очереди. По одной операции на аккаунт, без блокировки соседей и окна. Пауза, 5 минут по умолчанию, ручной повтор, возраст копии, отдельное время полного успеха. Только полные страницы заменяют список или снимок, пустой успех очищает; частичный сбой сохраняет остальные успехи. При 401 один общий refresh на аккаунт и один повтор. До ротации записать признак незавершённости, при потере нового токена блокировать старый и требовать вход даже после рестарта; при подтверждённом временном отказе без ротации сохранять действующий токен. При повторном 401 или invalid_grant скрыть и предложить вход, при подтверждённой утрате прав очистить затронутое. Квота и 429/503: рост задержки с Retry-After, без ручного обхода. Неделя, зона, пробуждение, отключение и выход инвалидируют устаревшие ответы, включая вход и refresh.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-005>
+      <T-006>
+        <Title>Общий кадр и оформление</Title><DependsOn>T-001, T-003</DependsOn>
+        <AcceptanceCriteria><Criterion>Проверять на синтетическом CalendarView из T-001 независимо от фоновой загрузки. Использовать существующую проекцию и Paper без отдельного стека. Проверить 0/1/4/12 смешанных колец, зазоры 0/2/8, толщины 1–8, несколько масштабов, оба расположения дней, центр, стрелку, красную дугу, скрытие среднего, отключённые и пустые. При переполнении сохранить предыдущий допустимый вид без показа отозванных данных. Все пересечения, источник, календарь, время и отсчёт из принятого кадра.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-006>
+      <T-007>
+        <Title>Управление в окне Windows</Title><DependsOn>T-005, T-006</DependsOn>
+        <AcceptanceCriteria><Criterion>ПКМ → Календари → Подключить Google, без поля пароля Google. Отмена входа, повтор без дубля, раздельные настройки и статусы, выбор независимо от видимости, пауза, период, обновление, ошибки и подтверждение отключения. Единый зазор без аккаунтов, цвет и толщина, предпросмотр, отмена и сохранение после перезапуска. Проверить закрытие диалога во время входа и отсутствие поздних уведомлений.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-007>
+      <T-008>
+        <Title>Сквозная приёмка Windows</Title><DependsOn>T-007</DependsOn>
+        <AcceptanceCriteria><Criterion>На фикстурах два Google и Яндекс вместе с локальными кольцами: вход и отмена, квота, частичный сбой, отзыв, поздний ответ, смена недели и зоны, DST, пробуждение, перезапуск без сети, защищённое хранение, демо без доступа, неизменность расписаний побайтно. Дать наглядные кадры и инструкцию настройки без секретов. Отдельно перечислить непроверенные живой вход, API и нативный интерфейс.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked</Command></Verification>
+      </T-008>
+    </ImplementationPlan>
+  </C-GOOGLE-CALENDAR>
+</GraceChangePlan>

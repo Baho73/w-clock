@@ -11,7 +11,7 @@
     </VD-MAIN>
     <VD-CALENDAR>
       <Path>verification/calendar.xml</Path>
-      <Owns><V-M-CALENDAR /><V-M-CALENDAR-SYNC /></Owns>
+      <Owns><V-M-CALENDAR /><V-M-CALENDAR-SYNC /><V-M-GOOGLE /></Owns>
     </VD-CALENDAR>
   </VerificationDocuments>
 </GraceVerificationIndex>

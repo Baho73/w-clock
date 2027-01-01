@@ -7,12 +7,20 @@
       <Scenario>На фикстурах проверить адреса, обнаружение, статусы, недельные границы, переходы времени, переносы и отмены, два профиля, смену недели и запоздалые ответы. При переносе заново назначать профили, не принимать чужие снимки и старые билеты, сохранять ограничения доступа и Retry-After. Реальный вход и поддержка expand сервером не проверяются.</Scenario>
       <TraceAssertion>public_path_incomplete_reports_keep_the_previous_snapshot_and_an_empty_success_clears_it: неполный REPORT сохраняет события и время получения, пустой успех очищает события и ошибку.</TraceAssertion>
     </V-M-CALENDAR>
+    <V-M-GOOGLE>
+      <Priority>high</Priority>
+      <TestFiles><File>src/google/tests.rs</File><File>src/google/calendar_tests.rs</File></TestFiles>
+      <Command>cargo test --locked --bin w-clock google::</Command>
+      <Scenario>Подменённые браузер и HTTPS, только локальный callback: отказ, отмена, PKCE, проверка аккаунта, ротация, страницы, отменённые встречи, DATE, DST и квота.</Scenario>
+      <TraceAssertion>full_login_uses_pkce_exchanges_code_and_verifies_sub_via_userinfo: идентичность подтверждает UserInfo, а не введённое имя.</TraceAssertion>
+    </V-M-GOOGLE>
     <V-M-CALENDAR-SYNC>
       <Priority>high</Priority>
-      <TestFiles><File>src/calendar_sync/tests.rs</File><File>src/calendar_sync/coordinator_tests.rs</File><File>src/calendar_sync/projection_tests.rs</File><File>src/calendar_sync/zone_tests.rs</File><File>src/calendar_sync/tooltip_tests.rs</File><File>src/calendar_sync/window.rs</File></TestFiles>
+      <TestFiles><File>src/calendar_sync/tests.rs</File><File>src/calendar_sync/coordinator_tests.rs</File><File>src/calendar_sync/projection_tests.rs</File><File>src/calendar_sync/zone_tests.rs</File><File>src/calendar_sync/tooltip_tests.rs</File><File>src/calendar_sync/window.rs</File><File>src/calendar_sync/identity_tests.rs</File><File>src/calendar_sync/google_store_tests.rs</File><File>src/calendar_sync/google_coordinator_tests.rs</File><File>src/calendar_sync/acceptance_tests.rs</File></TestFiles>
       <Command>cargo test --locked --bin w-clock calendar_sync::</Command>
-      <Scenario>Локальный транспорт и временное хранилище Windows: DPAPI, конфликт записи, незавершённый цикл, отключение, пауза, 401/403, 429/503 и Retry-After. Проверить смену недели, DATE, floating, пропуск и повтор часа, все совпадения, колесо, очистку текста и отсчёт до секунды окончания.</Scenario>
+      <Scenario>Локальный транспорт и временное хранилище Windows: DPAPI, конфликт записи, незавершённый цикл, отключение, пауза, 401/403, 429/503 и Retry-After. Проверить смену недели, DATE, floating, пропуск и повтор часа, все совпадения, колесо, очистку текста и отсчёт до секунды окончания. На Google-проекции события transparent=true (и UTC, и DATE) не дают дуг/инстансов/hits/tooltip и не создают слой; пять прозрачных all-day «Дом» не закрывают будни, непрозрачные встречи и непрозрачные DATE остаются, layer_index соседей не сдвигается. В тексте подсказки первая строка каждого события — полные локальные дата и время с годом (week_monday + dial_second, weekday DD.MM.YYYY), ниже название, календарь/UTC и отсчёт; многодневные и DATE-события показывают диапазон с годом.</Scenario>
       <TraceAssertion>windows_end_to_end_two_accounts_frame_tooltip_revocation_disconnect_restart_and_demo: два аккаунта вместе с расписаниями; после 401, отключения и позднего ответа остаются только разрешённые встречи. Перезапуск восстанавливает второй профиль без запроса на паузе. Демо не открывает хранилище, байты расписаний неизменны.</TraceAssertion>
+      <TraceAssertion>cargo test --locked --bin w-clock google_acceptance воспроизводит target/acceptance/google-*.png: два Google, Яндекс и два расписания. Кадры 01 и 03 совпадают после рестарта, отзыв скрывает только один аккаунт, расписания неизменны.</TraceAssertion>
     </V-M-CALENDAR-SYNC>
   </VD-CALENDAR>
 </GraceVerificationDocument>

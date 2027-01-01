@@ -1,0 +1,18 @@
+<GraceChangeSpec graceVersion="4.0" status="applied">
+  <C-GOOGLE-FREE-EVENTS>
+    <Summary>Google-события со статусом «свободен» (transparent=true) не должны закрашивать полосу занятости, попадать в подсказки и считаться пересечениями. Учитывать только события, которые действительно блокируют время (transparent=false).</Summary>
+    <Problem>Скриншот Google и сохранённый снимок показывают пять all-day событий «Дом» (по одному на 28.12–1.01), все с transparent=true. Проекция включает их в active_ranges, поэтому розовое кольцо непрерывно закрыто Пн–Сб 00:00; реальные занятые встречи внутри этого интервала неразличимы. Кольцо обещает «занятые интервалы», но показывает также события, отмеченные в Google как свободные.</Problem>
+    <Goals><Goal>Исключить transparent=true из проекции Google: ни активных дуг, ни CalendarInstance, ни hits/tooltip. Если у календаря нет ни одного непрозрачного события — слой кольца не создаётся (снимок и видимость календаря не меняются).</Goal><Goal>Обычные занятые события и непрозрачные all-day события остаются как раньше; Яндекс не меняется.</Goal></Goals>
+    <Constraints><Constraint>Менять только вычисление отображаемых интервалов/индекса, не сеть, не формат хранилища и не UI. Не удалять transparent-события из кэша Google и не менять подписку/видимость календаря. Часовые пояса, повторы, tentative и непрозрачные all-day сохраняют прежнее поведение.</Constraint></Constraints>
+    <NonGoals><NonGoal>Не менять загрузку Google API, хранилище снимков, состав календарей и управление видимостью; не убирать прозрачные события из кэша и не менять отображение других провайдеров.</NonGoal></NonGoals>
+    <AcceptanceCriteria>
+      <Criterion>GoogleDatedInstance с transparent=true не даёт ни одного CalendarDialSpan/CalendarInstance и не входит в ring.active_ranges соответствующего слоя. Это относится и к UTC-встречам, и к DATE-событиям: пять соседних прозрачных all-day событий не образуют заливку будней.</Criterion>
+      <Criterion>CalendarLayerView для календаря, где все события transparent=true, не появляется (как пустой); при наличии хотя бы одного непрозрачного события слой строится только из непрозрачных. Видимость/selected календаря и его снимок не изменяются.</Criterion>
+      <Criterion>transparent=false события (включая all-day DATE) дают те же дуги, идентификаторы, hits и подсказки, что и раньше. Yandex-события и общая нумерация layer_index не меняются.</Criterion>
+      <Criterion>Регрессионный тест на реальную ситуацию: пять прозрачных all-day «Дом» + непрозрачные встречи → полоса показывает только объединение непрозрачных интервалов; прозрачные отсутствуют в projection.instances, hits и tooltip. Все прежние тесты проходят (с исправлением фикстур, которые ошибочно помечали показываемое событие transparent=true).</Criterion>
+    </AcceptanceCriteria>
+    <AffectedAreas><M-CALENDAR-SYNC /></AffectedAreas>
+    <VerificationIntent><ExpectedCommand>cargo test --locked --manifest-path calendar/Cargo.toml; cargo test --manifest-path Cargo.toml --locked</ExpectedCommand><ExpectedEvidence>Юнит-тесты проекции и подсказок: transparent пропущен для UTC и DATE, календарь без занятых событий не даёт слой, смешанный набор сохраняет только непрозрачные дуги, opaque all-day и Yandex не затронуты.</ExpectedEvidence></VerificationIntent>
+    <Assumptions><Assumption>Пользователь ожидает, что полоса показывает занятые интервалы; события Google со статусом transparent (Show as free) не должны считаться занятостью. Это подтверждается данными его снимка: все пять «Дом» имеют transparent=true и перекрывают будни. Видимые непрозрачные встречи должны остаться.</Assumption></Assumptions>
+  </C-GOOGLE-FREE-EVENTS>
+</GraceChangeSpec>

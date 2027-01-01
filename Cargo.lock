@@ -962,13 +962,17 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 name = "w-clock"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "fontdue",
  "png",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "tiny-skia",
+ "ureq",
  "url",
  "w-clock-calendar",
  "windows-sys 0.101.0",

@@ -1,0 +1,24 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-GOOGLE-FREE-EVENTS>
+    <IntentSummary>Небольшое исправление проекции Google: transparent=true не рисуется и не попадает в индекс; transparent=false остаётся. Реализация и тесты — DeepSeek Flash, ведущий проверяет и собирает.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-CALENDAR-SYNC</Value><Value>src/calendar_sync/projection.rs</Value><Value>src/calendar_sync/projection_tests.rs</Value><Value>src/calendar_sync/tooltip_tests.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-CALENDAR-SYNC</Value></MustExist><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-CALENDAR-SYNC /></GraphAnchors><VerificationAnchors><V-M-CALENDAR-SYNC /></VerificationAnchors><GraphDocuments><GD-CALENDAR /></GraphDocuments><VerificationDocuments><VD-CALENDAR /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><Glob>src/calendar_sync/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Исключить Google-события «свободен» из занятых интервалов и индексов</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>В общей проекции Google (до/при построении spans) пропускать GoogleDatedInstance с transparent=true. Такой instance не должен появляться в pending, projection.instances, projection.index, hits(), tooltip; его минуты не входят в active_ranges. Если после фильтра у календаря нет событий, не создавать слой. Проверить, что это не влияет на calendar.instances/снимок/selected/visible и не удаляет данные. Не фильтровать opaque all-day и Yandex; tentative не менять. Добавить/уточнить документацию рядом с фильтром.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked calendar_sync</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Тесты transparent для UTC, DATE и реального сценария «Дом»</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Добавить тесты: (1) transparent=true UTC-событие отсутствует в projection.instances, active_ranges и hits/tooltip; (2) transparent=true all-day DATE не даёт дугу; (3) пять соседних transparent all-day DATE закрывали бы всю неделю, но слой строится только из непрозрачных встреч; (4) если все события календаря transparent — для него нет слоя и нет сдвига индексов; (5) transparent=false UTC и DATE по-прежнему присутствуют и дают те же spans. Исправить существующие тестовые хелперы, которые использовали transparent=true для событий, ожидаемых к отображению: сделать их opaque либо явно разделить. Прогнать полный root и calendar наборы, git diff --check; вернуть числа тестов и изменённые файлы.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+    </ImplementationPlan>
+  </C-GOOGLE-FREE-EVENTS>
+</GraceChangePlan>

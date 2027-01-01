@@ -5,9 +5,14 @@
       <Path>calendar/src/lib.rs</Path>
     </M-CALENDAR>
     <M-CALENDAR-SYNC>
-      <Summary>Календари Windows: отдельное хранилище DPAPI, фоновое обновление по аккаунтам, проверка местной недели, публикация снимков и настроек. Проекция встреч в полосы Paper и индекс подсказок без изменения расписаний.</Summary>
+      <Summary>Календари Windows: отдельное хранилище DPAPI, фоновое обновление по аккаунтам, проверка местной недели, публикация снимков и настроек. Проекция встреч в полосы Paper и индекс подсказок без изменения расписаний; Google-события со статусом «свободен» (transparent=true) не считаются занятыми и не попадают в дуги, индекс и подсказки. Подсказка начинает блок события с полной локальной даты и времени (weekday, DD.MM.YYYY, интервал; с годом для DATE/диапазонов), затем название, календарь и отсчёт.</Summary>
       <Path>src/calendar_sync.rs</Path>
-      <Links><M-CALENDAR /><M-WEEK /><M-SCHEDULE /><M-PAPER /></Links>
+      <Links><M-CALENDAR /><M-WEEK /><M-SCHEDULE /><M-PAPER /><M-GOOGLE /></Links>
     </M-CALENDAR-SYNC>
+    <M-GOOGLE>
+      <Summary>OAuth Desktop с PKCE, локальным обратным вызовом и проверкой sub. Чтение списков и событий Google по HTTPS, страницы, квоты и обновление токенов. Адаптер фонового координатора.</Summary>
+      <Path>src/google.rs</Path>
+      <Links><M-CALENDAR-SYNC /></Links>
+    </M-GOOGLE>
   </GD-CALENDAR>
 </GraceGraphDocument>

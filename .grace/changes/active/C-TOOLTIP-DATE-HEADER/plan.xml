@@ -1,0 +1,25 @@
+<GraceChangePlan graceVersion="4.0" status="approved">
+  <C-TOOLTIP-DATE-HEADER>
+    <IntentSummary>Переставить поля подсказки: дата и время первой строкой блока; добавить год, недельный weekday и корректные многодневные диапазоны. Реализация/тесты — DeepSeek Flash, ведущий ревью, final, release.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-CALENDAR-SYNC</Value><Value>src/calendar_sync/tooltip.rs</Value><Value>src/calendar_sync/tooltip_tests.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-CALENDAR-SYNC</Value></MustExist><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-CALENDAR-SYNC /></GraphAnchors><VerificationAnchors><V-M-CALENDAR-SYNC /></VerificationAnchors><GraphDocuments><GD-CALENDAR /></GraphDocuments><VerificationDocuments><VD-CALENDAR /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><Glob>src/calendar_sync/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Полная дата+время в when для timed/all-day с учётом week_monday</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>Передать projection.week_monday в форматирование when. timed_when: использовать существующие локальные spans (min start, max end); дату брать как week_monday + day_index из dial_clock, включая год и WEEKDAYS. Однодневный: «СБ, 02.01.2027 · 18:00–23:00». Через дни: «ПН, 28.12.2026 · 23:00 – ВТ, 29.12.2026 · 01:00». Границу DIAL_SECONDS_PER_WEEK обрабатывать согласно dial_clock: день/24:00 не должны паниковать; дата — соответствующая дата этой недели (или следующий понедельник при нормализации, выбери и задокументируй ясно). all_day_when/date_label: год обязателен; «СБ, 02.01.2027 · весь день»; многодневный диапазон с двумя датами/годами. В when не включать календарь и UTC-смещение — они остаются отдельными полями.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked calendar_sync::tooltip</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Перестроить text: дата/время первым, затем название/календарь/отсчёт; тесты</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>CalendarTooltip::text для каждого матча: после пустой строки «{N}. {item.when}» (дата и время), затем отдельной строкой item.title, затем отдельной строкой «{calendar} · {offset}» если offset, затем countdown; сохранить 
+, заголовок «Встречи на это время · N», страницы/прокрутку. Обновить точные ожидания tests/проекции: старые when вида «ПН 09:00–11:00», «ВС 01:30–02:00», «весь день · ВС 01.11», «весь день · СР 28.10» заменить на новые с датой из fixture-недели; проверить порядок: позиция даты в блоке раньше позиции названия/календаря, год присутствует. Добавить тесты многодневного перехода через полночь, all-day с годом, DST/повторного часа/границы недели и date computed from week_monday not today. Все 582 root + 131 calendar PASS, cargo check --all-targets, git diff --check. Вернуть числа.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+    </ImplementationPlan>
+  </C-TOOLTIP-DATE-HEADER>
+</GraceChangePlan>

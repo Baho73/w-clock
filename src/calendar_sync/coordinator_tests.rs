@@ -25,12 +25,12 @@ use w_clock_calendar::{
     TransportError, YandexDiscovery,
 };
 
-const ALICE: &str = "alice@example.test";
+pub(super) const ALICE: &str = "alice@example.test";
 const BOB: &str = "bob@example.test";
-const PASSWORD: &str = "fake-application-password-not-a-real-secret";
+pub(super) const PASSWORD: &str = "fake-application-password-not-a-real-secret";
 const ALICE_PRINCIPAL: &str = "https://caldav.yandex.ru/principals/alice%40example.test/";
 const ALICE_HOME: &str = "https://caldav.yandex.ru/calendars/alice%40example.test/";
-const ALICE_MAIN: &str = "https://caldav.yandex.ru/calendars/alice%40example.test/main/";
+pub(super) const ALICE_MAIN: &str = "https://caldav.yandex.ru/calendars/alice%40example.test/main/";
 const ALICE_WORK: &str = "https://caldav.yandex.ru/calendars/alice%40example.test/work/";
 const BOB_PRINCIPAL: &str = "https://caldav.yandex.ru/principals/bob%40example.test/";
 const BOB_HOME: &str = "https://caldav.yandex.ru/calendars/bob%40example.test/";
@@ -245,13 +245,13 @@ struct FakeState {
     requests: Vec<Record>,
 }
 
-struct FakeDav {
+pub(super) struct FakeDav {
     state: Mutex<FakeState>,
     auth: HashMap<String, &'static str>,
 }
 
 impl FakeDav {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(FakeState {
                 replies: HashMap::new(),
@@ -296,7 +296,7 @@ impl FakeDav {
         self.state.lock().unwrap().day = day.to_owned();
     }
 
-    fn set_events(&self, href: &str, titles: &[&str]) {
+    pub(super) fn set_events(&self, href: &str, titles: &[&str]) {
         self.state.lock().unwrap().events.insert(
             href.to_owned(),
             titles.iter().map(|t| (*t).to_owned()).collect(),
@@ -307,14 +307,14 @@ impl FakeDav {
         self.state.lock().unwrap().requests.clone()
     }
 
-    fn report_count(&self, href: &str) -> usize {
+    pub(super) fn report_count(&self, href: &str) -> usize {
         self.requests()
             .iter()
             .filter(|record| record.method == DavMethod::Report && record.key == href)
             .count()
     }
 
-    fn total_requests(&self) -> usize {
+    pub(super) fn total_requests(&self) -> usize {
         self.state.lock().unwrap().requests.len()
     }
 
@@ -572,7 +572,7 @@ fn basic_auth(user: &str, password: &str) -> String {
 
 // ---- coordinator setup helpers ------------------------------------------
 
-fn creds(user: &str) -> Credentials {
+pub(super) fn creds(user: &str) -> Credentials {
     Credentials::new(user, PASSWORD).unwrap()
 }
 
@@ -594,11 +594,12 @@ fn start_coordinator(
         CoordinatorConfig {
             clock: clock.clone(),
             notify: Some(notify),
+            google: None,
         },
     )
 }
 
-fn url(value: &str) -> Url {
+pub(super) fn url(value: &str) -> Url {
     Url::parse(value).unwrap()
 }
 
@@ -1926,6 +1927,74 @@ fn disconnect_invalidates_an_inflight_answer_and_removes_the_account_at_once() {
 }
 
 
+#[test]
+fn old_profile_id_commands_do_not_address_the_reconnected_same_login() {
+    let dir = TestDir::new("reconnect-new-profile-id");
+    let fake = FakeDav::new();
+    let clock = ManualClock::new(t0());
+    let signal = Signal::new();
+    let coordinator = start_coordinator(&dir.vault_path(), &fake, &clock, &signal);
+    coordinator.set_zone(Some(current_zone())).unwrap();
+    fake.set_events(ALICE_MAIN, &["Initial"]);
+    let old_id = alice_with_main(&coordinator, &signal);
+
+    // Disconnect removes the live profile. The same normalized login logging
+    // in again gets a fresh ProfileId; the stable ProfileKey is unchanged.
+    coordinator.disconnect(alice_key()).unwrap();
+    wait_for(&coordinator, &signal, "disconnected", |view| {
+        view.profiles.iter().all(|p| p.key.login() != ALICE)
+    });
+    fake.set_events(ALICE_MAIN, &["after reconnect"]);
+    coordinator.login(creds(ALICE)).unwrap();
+    let view = wait_for(&coordinator, &signal, "reconnected", |view| {
+        view.profiles.iter().any(|p| {
+            p.key.login() == ALICE && p.profile.is_some() && p.collections.len() == 2
+        })
+    });
+    let new_id = alice_id(&view);
+    assert_ne!(new_id, old_id, "a reconnect must not reuse the old ProfileId");
+    // The disconnected account lost its local selection; select main again
+    // through the new live handle.
+    coordinator.set_selected(new_id, url(ALICE_MAIN), true).unwrap();
+    wait_for(&coordinator, &signal, "reconnected main ready", |view| {
+        view.profile(new_id).map_or(false, |p| {
+            p.collection(&url(ALICE_MAIN))
+                .map_or(false, |c| c.status == CollectionStatus::Ready)
+        })
+    });
+
+    // Commands saved against the old live handle must not reach the new
+    // session, although the stable login key is the same.
+    let before = fake.total_requests();
+    let version = coordinator.view().version;
+    coordinator.set_paused(old_id, true).unwrap();
+    coordinator.set_interval_minutes(old_id, 60).unwrap();
+    coordinator.set_selected(old_id, url(ALICE_MAIN), false).unwrap();
+    coordinator.refresh_now(old_id).unwrap();
+    coordinator.tick().unwrap();
+    let view = wait_for(&coordinator, &signal, "old commands processed", |view| {
+        view.version > version
+    });
+    thread::sleep(Duration::from_millis(30));
+    assert_eq!(fake.total_requests(), before, "an old command started a request");
+    let profile = view.profile(new_id).expect("new live profile");
+    assert!(!profile.paused, "an old pause command reached the new session");
+    assert_eq!(profile.interval_minutes, 5);
+    let main = profile.collection(&url(ALICE_MAIN)).expect("reconnected main");
+    assert!(main.selected, "an old selection command reached the new session");
+    assert!(main.snapshot.as_ref().map_or(false, |snapshot| {
+        snapshot.events.iter().any(|event| event.title == "after reconnect")
+    }));
+
+    // The fresh live handle does reach the new session.
+    coordinator.set_paused(new_id, true).unwrap();
+    let view = wait_for(&coordinator, &signal, "new session paused", |view| {
+        view.profile(new_id).map_or(false, |p| p.paused)
+    });
+    assert!(view.profile(new_id).unwrap().paused);
+    coordinator.shutdown();
+    coordinator.join_owner();
+}
 // ---- tests: 401, 403 ----------------------------------------------------
 
 #[test]
@@ -2632,6 +2701,7 @@ fn appearance_is_confirmed_by_the_written_view_without_sync_work() {
             visible: false,
             style: CalendarStyle::new([1, 2, 3], 8),
         }],
+        google_collections: Vec::new(),
     };
     assert!(!update.matches_view(&before));
     coordinator.set_appearance(update.clone()).unwrap();
@@ -2683,6 +2753,7 @@ fn appearance_is_confirmed_by_the_written_view_without_sync_work() {
             visible: true,
             style: CalendarStyle::new([9, 9, 9], 1),
         }],
+        google_collections: Vec::new(),
     };
     coordinator.set_appearance(bad).unwrap();
     let refused = wait_for(&coordinator, &signal, "appearance refusal", |view| {

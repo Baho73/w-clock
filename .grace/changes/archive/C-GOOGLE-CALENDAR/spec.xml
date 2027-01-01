@@ -1,4 +1,4 @@
-<GraceChangeSpec graceVersion="4.0" status="approved">
+<GraceChangeSpec graceVersion="4.0" status="applied">
   <C-GOOGLE-CALENDAR>
     <Summary>Google Календарь → W-Clock на Windows. Общая геометрия всех колец по согласованному макету schedule/google-calendar.html.</Summary>
     <Problem>Нет чтения датированных встреч из нескольких аккаунтов. Прежний запас места под локальные кольца мешает росту диаметра с первого кольца.</Problem>

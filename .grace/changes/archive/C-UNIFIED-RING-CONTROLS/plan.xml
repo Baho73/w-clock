@@ -1,0 +1,41 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-UNIFIED-RING-CONTROLS>
+    <IntentSummary>Объединить всё оформление колец в «Расписаниях…»: галочка видимости, цвет, ширина до 16, общий порядок локальных и календарных колец, зазор и дни недели. Убрать дублирование из «Календарей». Реализация и тесты — DeepSeek Flash, ведущий ревью/сборка/GRACE. Только локальные фикстуры.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>M-PAPER</Value><Value>M-CALENDAR-SYNC</Value><Value>M-SCHEDULE</Value><Value>src/rings_dialog.rs</Value><Value>src/calendar_dialog.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-WINDOW</Value><Value>M-PAPER</Value><Value>M-CALENDAR-SYNC</Value><Value>M-SCHEDULE</Value></MustExist>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify><MustVerify><Module>M-PAPER</Module></MustVerify><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify><MustVerify><Module>M-SCHEDULE</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --release --locked</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /><M-PAPER /><M-CALENDAR-SYNC /><M-SCHEDULE /></GraphAnchors><VerificationAnchors><V-M-WINDOW /><V-M-PAPER /><V-M-CALENDAR-SYNC /><V-M-SCHEDULE /></VerificationAnchors><GraphDocuments><GD-MAIN /><GD-CALENDAR /></GraphDocuments><VerificationDocuments><VD-MAIN /><VD-CALENDAR /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><Glob>src/**</Glob><Glob>tests/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Убрать оформление колец из окна подключения</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>Отменить прежнее добавление галочек/цветных образцов в список «Календарей» (вернуть проверенное состояние до C-CALENDAR-LIST-CHECKS). В окне «Календари» не остаётся рабочих или пустых дублей галочек видимости, цвета, толщины, зазора, дней недели и сохранения оформления; остаётся понятная подсказка, что это в «Расписаниях…». Аккаунты, подписка, вход, отмена, статусы, детали, удаление, прокрутка и DPI сохраняются. Перед правкой сверь diff и не теряй изменения C-CALENDAR-RING-EDITOR/CALENDAR_CLICK_DETAILS вне этой области.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock calendar_dialog</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Ширина 1–16 для всех колец</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Поднять верхнюю границу толщины до 16 для локальных расписаний (schedule::MAX_THICKNESS, валидация/JSON загрузка/Storage), календарных стилей (MAX_CALENDAR_THICKNESS), Paper и проекции. UI списка колец даёт выбор 1–16 для обеих групп; 0 и 17 отклоняются. Пересмотреть тесты/комментарии с границей 8, добавить подтверждение 16 и отказа 17 + геометрию кадра с шириной 16. Старые данные 1–8 совместимы; формат JSON-файлов расписаний не меняется.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Галочки, цвет и общие настройки в «Расписаниях…»</Title><DependsOn>T-001, T-002</DependsOn>
+        <AcceptanceCriteria><Criterion>В списке «Расписаний…» у каждой строки (локальные, Яндекс, Google) есть реальная галочка видимости и цветной образец текущего цвета черновика. Щелчок по своей галочке переключает visible только этой строки, щелчок по тексту/образцу не переключает; локальная подписка/счётчик не меняются, календарная подписка не меняется. Для local галочка синхронизирована с существующим Edit::ToggleVisible, для calendar — с CalendarAppearanceDraft. Можно также переиспользовать существующую кнопку «Скрыть/Показать». Немедленный предпросмотр после переключения; ошибка откатывает значение; повтор безопасен.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock rings_dialog</Command></Verification>
+      </T-003>
+      <T-004>
+        <Title>Единый порядок локальных и календарных колец</Title><DependsOn>T-003</DependsOn>
+        <AcceptanceCriteria><Criterion>Выбранную строку любого вида можно двигать «Выше»/«Ниже» по единой очереди: календарь выше/ниже локального и наоборот; порядок реально меняет слои часов и проходит предпросмотр. Порядок сохраняется после Применить/перезапуска и восстанавливается при открытии; Отмена и ошибки его не меняют. Скрытые/пустые/удалённые кольца и новые календари не ломают существующие места; после удаления порядок остальных детерминирован; неверный/отсутствующий файл порядка даёт безопасный старый порядок. Все layer_index в CalendarProjection (layers, instances, index) и RingOverlay согласованы после перестановки, поэтому tooltip/pin/hit-test/колесо работают с новым кадром. Отсчёт при локальной перестановке следует за тем же расписанием. Хранить стабильные identity, а не только числовые позиции, чтобы пропуск/добавление слоя не путал соседей.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-004>
+      <T-005>
+        <Title>Общие зазор и дни недели в том же окне; регрессия</Title><DependsOn>T-004</DependsOn>
+        <AcceptanceCriteria><Criterion>Перенести общий зазор 0–8 и «Внутри/Снаружи» из Календарей в «Расписания…» (один черновик, немедленный предпросмотр, ошибка без принятия, отмена, сохранение штатным AppearanceUpdate). Не остаётся дублей в Календарях. Добавить/обновить тесты, прогнать всю калибровку: единый порядок + все типы колец, 16 ширина, checkbox/цвет, cancel/error/save/restart, hit-test и геометрия, старые тесты. Полный набор тестов и release-сборка без ошибок/предупреждений. Ведущий делает независимое ревью и отдельную сборку.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-005>
+    </ImplementationPlan>
+  </C-UNIFIED-RING-CONTROLS>
+</GraceChangePlan>

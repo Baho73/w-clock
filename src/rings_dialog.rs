@@ -38,18 +38,29 @@ use std::mem::{size_of, zeroed};
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use w_clock::schedule::{
     Date, LocalOffset, Schedule, ScheduleList, SystemLocalOffset, MAX_SCHEDULE_BYTES,
 };
+
+use crate::calendar_sync::appearance::{
+    CalendarAppearanceDraft, CalendarStyle, WeekdaysPlacement, MAX_CALENDAR_THICKNESS,
+    MAX_RING_GAP, MIN_CALENDAR_THICKNESS, MIN_RING_GAP,
+};
+use crate::calendar_sync::coordinator::CalendarView;
 
 use windows_sys::Win32::Foundation::{
     GetLastError, COLORREF, ERROR_CLASS_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
     WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, GetMonitorInfoW, GetSysColorBrush, MonitorFromWindow, SetBkMode,
-    COLOR_BTNFACE, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    CreateFontW, CreateSolidBrush, DeleteObject, DrawFrameControl, DrawTextW, FillRect, FrameRect,
+    GetMonitorInfoW, GetSysColor, GetSysColorBrush, MonitorFromWindow, SetBkMode, SetTextColor,
+    COLOR_BTNFACE, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DFC_BUTTON, DFCS_BUTTONCHECK, DFCS_CHECKED, DFCS_INACTIVE, DT_END_ELLIPSIS,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -57,13 +68,16 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
     OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Controls::BST_CHECKED;
+use windows_sys::Win32::UI::Controls::{
+    DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_DISABLED, ODS_SELECTED, ODT_LISTBOX, BST_CHECKED,
+};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE,
+    EnableWindow, IsWindowEnabled, SetFocus, VK_ESCAPE, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
+    PeekMessageW, PM_REMOVE,
     GetSystemMetrics, GetWindowLongPtrW, IsDialogMessageW, IsWindow, KillTimer, LoadCursorW,
     MessageBoxW, SetTimer,
     PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
@@ -75,10 +89,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LB_SETHORIZONTALEXTENT, MB_ICONERROR, MB_OK,
     MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WM_CLOSE,
     WM_COMMAND, WM_CREATE, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO,
-    WM_KEYDOWN, WM_NCCREATE, WM_NCDESTROY, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_BORDER,
+    WM_KEYDOWN, WM_NCCREATE, WM_NCDESTROY, WM_QUIT, WM_SETFONT, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_BORDER,
     WS_CAPTION, WS_CHILD, WS_EX_CONTROLPARENT, WS_EX_DLGMODALFRAME, WS_HSCROLL, WS_MAXIMIZEBOX,
     WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_THICKFRAME, WS_VISIBLE, WS_VSCROLL,
     WS_CLIPCHILDREN,
+    CallWindowProcW, GWLP_WNDPROC, GetParent, GetScrollPos, LB_GETITEMRECT, LB_ITEMFROMPOINT,
+    LB_SETITEMHEIGHT, LBS_HASSTRINGS, LBS_OWNERDRAWFIXED, SB_HORZ, WM_DRAWITEM, WM_LBUTTONDOWN,
+    WM_MEASUREITEM, WNDPROC, SW_HIDE, BS_AUTORADIOBUTTON, WS_GROUP,
 };
 
 // ---- small layout/style constants -----------------------------------------
@@ -116,12 +133,17 @@ const ID_DOWN: usize = 1007;
 const ID_COLOR: usize = 1008;
 const ID_THICKNESS: usize = 1009;
 const ID_COUNTDOWN: usize = 1010;
+const ID_GAP_DEC: usize = 1011;
+const ID_GAP_INC: usize = 1012;
+const ID_DAYS_INSIDE: usize = 1013;
+const ID_DAYS_OUTSIDE: usize = 1014;
 
 // ---- pure draft helpers (unit-tested without a window) --------------------
 
 /// One edit of the local draft. The dialog always edits a clone and previews
 /// it before the clone becomes the current draft.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 enum Edit {
     Add(Schedule),
     Replace(Schedule),
@@ -132,6 +154,8 @@ enum Edit {
     SetColor(String),
     SetThickness(u8),
     SetCountdown(Option<usize>),
+    SetGap(u8),
+    SetWeekdays(WeekdaysPlacement),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +227,7 @@ fn apply_edit(list: &ScheduleList, selected: Option<usize>, edit: &Edit) -> Opti
             next.set_countdown(*choice).ok()?;
             Some(index)
         }
+        Edit::SetGap(_) | Edit::SetWeekdays(_) => return None,
     };
     Some(DraftChange {
         list: next,
@@ -235,11 +260,17 @@ fn normalize_warnings(mut warnings: Vec<String>, len: usize) -> Vec<String> {
 
 /// One listbox row. Index numbers are one-based for the user; all variable
 /// text is flattened to one line.
+#[allow(dead_code)]
 fn item_text(list: &ScheduleList, index: usize, warnings: &[String]) -> String {
+    item_text_numbered(list, index, index + 1, warnings)
+}
+
+/// The same row with an explicit one-based unified-row number.
+fn item_text_numbered(list: &ScheduleList, index: usize, number: usize, warnings: &[String]) -> String {
     let Some(ring) = list.rings.get(index) else {
         return String::new();
     };
-    let mut text = format!("{}. {}", index + 1, sanitize_line(&ring.schedule.name));
+    let mut text = format!("{}. {}", number, sanitize_line(&ring.schedule.name));
     let mut marks: Vec<String> = Vec::new();
     if !ring.visible {
         marks.push("скрыто".to_owned());
@@ -278,9 +309,9 @@ fn summary_text(list: &ScheduleList) -> String {
     )
 }
 
-/// The thickness combobox has exactly the eight indexes 0..7 for 1..=8.
+/// The thickness combobox has exactly the sixteen indexes 0..15 for 1..=16.
 fn thickness_from_combo_index(index: usize) -> Option<u8> {
-    if index < 8 {
+    if index < 16 {
         Some(index as u8 + 1)
     } else {
         None
@@ -306,6 +337,313 @@ fn hex_from_colorref(color: COLORREF) -> String {
         (color >> 8) & 0xff,
         (color >> 16) & 0xff
     )
+}
+
+// ---- combined local + calendar rows ---------------------------------------
+
+/// One selected listbox row: the local schedules come first, then the calendar
+/// rows of the appearance draft (Yandex, then Google).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RingSelection {
+    Local(usize),
+    Yandex(usize),
+    Google(usize),
+}
+
+fn calendar_row_count(calendar: Option<&CalendarAppearanceDraft>) -> usize {
+    calendar
+        .map(|calendar| calendar.collections.len() + calendar.google_collections.len())
+        .unwrap_or(0)
+}
+
+/// One entry of the unified order: a stable token plus the draft row it
+/// currently identifies. Default order is locals, then Yandex, then Google.
+fn ring_order_entries(
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+) -> Vec<(String, RingSelection)> {
+    let mut entries: Vec<(String, RingSelection)> = super::local_ring_order_tokens(list)
+        .into_iter()
+        .enumerate()
+        .map(|(index, token)| (token, RingSelection::Local(index)))
+        .collect();
+    if let Some(calendar) = calendar {
+        let tokens = super::calendar_draft_order_tokens(calendar);
+        let mut next = 0usize;
+        for index in 0..calendar.collections.len() {
+            entries.push((
+                tokens.get(next).cloned().unwrap_or_default(),
+                RingSelection::Yandex(index),
+            ));
+            next += 1;
+        }
+        for index in 0..calendar.google_collections.len() {
+            entries.push((
+                tokens.get(next).cloned().unwrap_or_default(),
+                RingSelection::Google(index),
+            ));
+            next += 1;
+        }
+    }
+    entries
+}
+
+/// Permutation of the default entries according to the requested order. Stale
+/// or missing tokens are ignored; new tokens are appended in default order.
+fn ring_order_permutation(
+    entries: &[(String, RingSelection)],
+    requested: &[String],
+) -> Vec<usize> {
+    let mut used = vec![false; entries.len()];
+    let mut permutation = Vec::with_capacity(entries.len());
+    for wanted in requested {
+        if let Some(index) = (0..entries.len()).find(|&i| !used[i] && entries[i].0 == *wanted) {
+            used[index] = true;
+            permutation.push(index);
+        }
+    }
+    for (index, was_used) in used.iter().enumerate() {
+        if !was_used {
+            permutation.push(index);
+        }
+    }
+    permutation
+}
+
+/// The complete normalized unified order for these drafts.
+pub(crate) fn normalize_ring_order(
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    requested: &[String],
+) -> Vec<String> {
+    let entries = ring_order_entries(list, calendar);
+    ring_order_permutation(&entries, requested)
+        .into_iter()
+        .map(|index| entries[index].0.clone())
+        .collect()
+}
+
+/// Listbox rows in the working unified order (locals and calendars interleaved).
+pub(crate) fn ordered_rows(
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    order: &[String],
+) -> Vec<RingSelection> {
+    let entries = ring_order_entries(list, calendar);
+    ring_order_permutation(&entries, order)
+        .into_iter()
+        .map(|index| entries[index].1)
+        .collect()
+}
+
+/// Reorder the local ScheduleList so its relative local order matches the
+/// given unified rows, keeping the countdown on the same schedule.
+pub(crate) fn reorder_local_list_for_rows(list: &ScheduleList, rows: &[RingSelection]) -> ScheduleList {
+    let mut rings = Vec::with_capacity(list.rings.len());
+    let mut countdown = None;
+    for selection in rows {
+        if let RingSelection::Local(index) = *selection {
+            if let Some(ring) = list.rings.get(index) {
+                let new_index = rings.len();
+                if list.countdown == Some(index) {
+                    countdown = Some(new_index);
+                }
+                rings.push(ring.clone());
+            }
+        }
+    }
+    ScheduleList { rings, countdown }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct LocalControlsEnabled {
+    add: bool,
+    replace: bool,
+    delete: bool,
+    toggle: bool,
+    up: bool,
+    down: bool,
+}
+
+/// Local schedule commands are applicable only to a selected local row. A
+/// calendar row has no add/replace/delete/visibility/order/countdown operation.
+fn local_controls_enabled(
+    selection: Option<RingSelection>,
+    local_len: usize,
+) -> LocalControlsEnabled {
+    match selection {
+        Some(RingSelection::Local(index)) if index < local_len => LocalControlsEnabled {
+            add: true,
+            replace: true,
+            delete: true,
+            toggle: true,
+            up: index > 0,
+            down: index + 1 < local_len,
+        },
+        // With nothing selected Add is the old always-available command; a
+        // selected calendar row leaves only its colour and thickness.
+        None => LocalControlsEnabled {
+            add: true,
+            ..LocalControlsEnabled::default()
+        },
+        Some(_) => LocalControlsEnabled::default(),
+    }
+}
+
+fn rgb_from_hex(hex: &str) -> Option<[u8; 3]> {
+    if hex.len() != 7 || !hex.starts_with('#') {
+        return None;
+    }
+    Some([
+        u8::from_str_radix(&hex[1..3], 16).ok()?,
+        u8::from_str_radix(&hex[3..5], 16).ok()?,
+        u8::from_str_radix(&hex[5..7], 16).ok()?,
+    ])
+}
+
+fn colorref_from_rgb(rgb: [u8; 3]) -> COLORREF {
+    u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16)
+}
+
+fn rgb_from_colorref(color: COLORREF) -> [u8; 3] {
+    [color as u8, (color >> 8) as u8, (color >> 16) as u8]
+}
+
+/// Apply one colour/thickness edit to the selected calendar draft row. Local
+/// schedules are never touched; every other edit is inapplicable to a calendar.
+/// Thickness is validated 1..=16, never clamped.
+fn apply_calendar_edit(
+    calendar: &CalendarAppearanceDraft,
+    selection: RingSelection,
+    edit: &Edit,
+) -> Option<CalendarAppearanceDraft> {
+    let mut next = calendar.clone();
+    match edit {
+        Edit::SetGap(gap) => {
+            if !(MIN_RING_GAP..=MAX_RING_GAP).contains(gap) {
+                return None;
+            }
+            next.appearance.gap = *gap;
+            return Some(next);
+        }
+        Edit::SetWeekdays(placement) => {
+            next.appearance.weekdays = *placement;
+            return Some(next);
+        }
+        _ => {}
+    }
+    let apply = |visible: &mut bool, style: &mut CalendarStyle| -> Option<()> {
+        match edit {
+            Edit::SetColor(hex) => style.color = rgb_from_hex(hex)?,
+            Edit::SetThickness(thickness) => {
+                if !(MIN_CALENDAR_THICKNESS..=MAX_CALENDAR_THICKNESS).contains(thickness) {
+                    return None;
+                }
+                style.thickness = *thickness;
+            }
+            // The checkbox / old toggle button changes ONLY the draft's
+            // visibility; subscription is a separate calendar state.
+            Edit::ToggleVisible => *visible = !*visible,
+            _ => return None,
+        }
+        Some(())
+    };
+    match selection {
+        RingSelection::Local(_) => return None,
+        RingSelection::Yandex(index) => {
+            let row = next.collections.get_mut(index)?;
+            apply(&mut row.visible, &mut row.style)?;
+        }
+        RingSelection::Google(index) => {
+            let row = next.google_collections.get_mut(index)?;
+            apply(&mut row.visible, &mut row.style)?;
+        }
+    }
+    Some(next)
+}
+
+/// One safe display label of a calendar row, in the same order as
+/// `CalendarAppearanceDraft::from_view(view)`: Yandex collections first, then
+/// Google calendars. The owner is the login / numbered account, never an
+/// internal key, href, sub or calendar id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CalendarRowLabel {
+    provider: &'static str,
+    name: String,
+    owner: String,
+}
+
+fn calendar_row_labels(view: &CalendarView) -> Vec<CalendarRowLabel> {
+    let mut rows = Vec::new();
+    for profile in &view.profiles {
+        let owner = sanitize_line(profile.login());
+        for collection in &profile.collections {
+            rows.push(CalendarRowLabel {
+                provider: "Яндекс",
+                name: sanitize_line(&crate::calendar_dialog::clean_collection_name(
+                    collection.display_name.as_deref(),
+                )),
+                owner: owner.clone(),
+            });
+        }
+    }
+    for (index, account) in view.google_accounts.iter().enumerate() {
+        let owner = sanitize_line(&crate::calendar_dialog::google_account_numbered_label(
+            index, account,
+        ));
+        for calendar in &account.calendars {
+            rows.push(CalendarRowLabel {
+                provider: "Google",
+                name: sanitize_line(&crate::calendar_dialog::clean_collection_name(
+                    calendar.display_name.as_deref(),
+                )),
+                owner: owner.clone(),
+            });
+        }
+    }
+    rows
+}
+
+fn calendar_item_text(
+    number: usize,
+    label: &CalendarRowLabel,
+    visible: bool,
+    style: CalendarStyle,
+) -> String {
+    let mut marks: Vec<String> = Vec::new();
+    if !visible {
+        marks.push("скрыт".to_owned());
+    }
+    marks.push(format!("толщина {}", style.thickness));
+    marks.push(format!(
+        "#{:02x}{:02x}{:02x}",
+        style.color[0], style.color[1], style.color[2]
+    ));
+    format!(
+        "{number}. {} · {} — {}  —  {}",
+        label.provider,
+        label.name,
+        label.owner,
+        marks.join(" · ")
+    )
+}
+
+fn selected_thickness(
+    selection: Option<RingSelection>,
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+) -> Option<u8> {
+    match selection? {
+        RingSelection::Local(index) => list.rings.get(index).map(|ring| ring.thickness),
+        RingSelection::Yandex(index) => calendar?
+            .collections
+            .get(index)
+            .map(|row| row.style.thickness),
+        RingSelection::Google(index) => calendar?
+            .google_collections
+            .get(index)
+            .map(|row| row.style.thickness),
+    }
 }
 
 /// Per-index calendar coverage warnings for the supplied local week and zone.
@@ -401,6 +739,13 @@ struct Controls {
     thickness_label: HWND,
     thickness: HWND,
     countdown: HWND,
+    gap_label: HWND,
+    gap_minus: HWND,
+    gap_value: HWND,
+    gap_plus: HWND,
+    days_label: HWND,
+    days_inside: HWND,
+    days_outside: HWND,
     apply: HWND,
     cancel: HWND,
 }
@@ -421,12 +766,19 @@ impl Controls {
             thickness_label: null_mut(),
             thickness: null_mut(),
             countdown: null_mut(),
+            gap_label: null_mut(),
+            gap_minus: null_mut(),
+            gap_value: null_mut(),
+            gap_plus: null_mut(),
+            days_label: null_mut(),
+            days_inside: null_mut(),
+            days_outside: null_mut(),
             apply: null_mut(),
             cancel: null_mut(),
         }
     }
 
-    fn all(&self) -> [HWND; 15] {
+    fn all(&self) -> [HWND; 22] {
         [
             self.list,
             self.intro,
@@ -441,6 +793,13 @@ impl Controls {
             self.thickness_label,
             self.thickness,
             self.countdown,
+            self.gap_label,
+            self.gap_minus,
+            self.gap_value,
+            self.gap_plus,
+            self.days_label,
+            self.days_inside,
+            self.days_outside,
             self.apply,
             self.cancel,
         ]
@@ -458,9 +817,19 @@ struct Dialog {
     warnings: Vec<String>,
     /// The local week the current warnings were computed for.
     week_monday: Option<Date>,
+    /// Calendar appearance draft edited by this dialog. None without a
+    /// calendar view: the window then behaves exactly as before.
+    calendar: Option<CalendarAppearanceDraft>,
+    /// Safe labels of the calendar draft rows (Yandex first, then Google).
+    calendar_labels: Vec<CalendarRowLabel>,
+    /// Unified local+calendar ring order (stable tokens). Every listbox row is
+    /// resolved through this order, not through a fixed local-then-calendar
+    /// index. Normalized to exactly the current entrants.
+    order: Vec<String>,
     selected: Option<usize>,
     dpi: u32,
     font: HFONT,
+    list_proc: isize,
     custom_colors: [COLORREF; 16],
     busy: bool,
     done: bool,
@@ -544,11 +913,23 @@ unsafe fn create_children(d: *mut Dialog) -> Result<(), String> {
         | WS_HSCROLL
         | WS_BORDER
         | (LBS_NOTIFY as u32)
-        | (LBS_NOINTEGRALHEIGHT as u32);
+        | (LBS_NOINTEGRALHEIGHT as u32)
+        | (LBS_OWNERDRAWFIXED as u32)
+        | (LBS_HASSTRINGS as u32);
     let button_style = WS_TABSTOP | (BS_PUSHBUTTON as u32);
     let label_style = SS_LEFT | SS_NOPREFIX;
 
     (*d).controls.list = make("LISTBOX", "", list_style, ID_LIST)?;
+    let list_hwnd = (*d).controls.list;
+    SendMessageW(list_hwnd, LB_SETITEMHEIGHT, 0, ring_row_height((*d).dpi) as LPARAM);
+    (*d).list_proc = GetWindowLongPtrW(list_hwnd, GWLP_WNDPROC);
+    if (*d).list_proc != 0 && (*d).list_proc != -1 {
+        SetWindowLongPtrW(
+            list_hwnd,
+            GWLP_WNDPROC,
+            ring_list_subclass_proc as *const () as usize as isize,
+        );
+    }
     (*d).controls.intro = make("STATIC", INTRO_TEXT, label_style, 0)?;
     (*d).controls.summary = make("STATIC", "", label_style, 0)?;
     (*d).controls.add = make("BUTTON", "Добавить JSON…", button_style, ID_ADD)?;
@@ -565,7 +946,7 @@ unsafe fn create_children(d: *mut Dialog) -> Result<(), String> {
         | (CBS_DROPDOWNLIST as u32)
         | (CBS_HASSTRINGS as u32);
     let combo = make("COMBOBOX", "", combo_style, ID_THICKNESS)?;
-    for thickness in 1..=8u8 {
+    for thickness in 1..=16u8 {
         let text = thickness.to_string();
         let text_w = wide(&text);
         SendMessageW(combo, CB_ADDSTRING, 0, text_w.as_ptr() as LPARAM);
@@ -574,6 +955,17 @@ unsafe fn create_children(d: *mut Dialog) -> Result<(), String> {
 
     let check_style = WS_TABSTOP | (BS_AUTOCHECKBOX as u32);
     (*d).controls.countdown = make("BUTTON", "Отсчёт по выбранному", check_style, ID_COUNTDOWN)?;
+    // T-005: shared gap 0..=8 and weekdays placement now live here, in the ONE
+    // ring-appearance window, not in «Календари».
+    let step_style = WS_TABSTOP | (BS_PUSHBUTTON as u32);
+    let radio_style = WS_TABSTOP | (BS_AUTORADIOBUTTON as u32);
+    (*d).controls.gap_label = make("STATIC", "Зазор 0–8:", label_style, 0)?;
+    (*d).controls.gap_minus = make("BUTTON", "−", step_style, ID_GAP_DEC)?;
+    (*d).controls.gap_value = make("STATIC", "2", label_style, 0)?;
+    (*d).controls.gap_plus = make("BUTTON", "+", step_style, ID_GAP_INC)?;
+    (*d).controls.days_label = make("STATIC", "Дни недели:", label_style, 0)?;
+    (*d).controls.days_inside = make("BUTTON", "Внутри", radio_style | WS_GROUP, ID_DAYS_INSIDE)?;
+    (*d).controls.days_outside = make("BUTTON", "Снаружи", radio_style, ID_DAYS_OUTSIDE)?;
     let default_style = WS_TABSTOP | (BS_DEFPUSHBUTTON as u32);
     (*d).controls.apply = make("BUTTON", "Применить", default_style, ID_APPLY)?;
     let cancel_style = WS_TABSTOP | (BS_PUSHBUTTON as u32);
@@ -613,11 +1005,39 @@ unsafe fn refresh_list(hwnd: HWND) {
     if list_hwnd.is_null() {
         return;
     }
-    let count = (*d).draft.len();
+    let draft = (*d).draft.clone();
+    let calendar = (*d).calendar.clone();
+    let order = (*d).order.clone();
+    let labels = (*d).calendar_labels.clone();
+    let warnings = (*d).warnings.clone();
+    let rows = ordered_rows(&draft, calendar.as_ref(), &order);
+    let count = rows.len();
+    let labels_ok = calendar
+        .as_ref()
+        .is_some_and(|calendar| labels.len() == calendar.collections.len() + calendar.google_collections.len());
     let mut texts = Vec::with_capacity(count);
     let mut widest = 0usize;
-    for index in 0..count {
-        let text = item_text(&(*d).draft, index, &(*d).warnings);
+    for (row_index, selection) in rows.iter().enumerate() {
+        let text = match *selection {
+            RingSelection::Local(index) => {
+                item_text_numbered(&draft, index, row_index + 1, &warnings)
+            }
+            RingSelection::Yandex(index) => match (calendar.as_ref(), labels_ok) {
+                (Some(calendar), true) if index < calendar.collections.len() => {
+                    let row = &calendar.collections[index];
+                    calendar_item_text(row_index + 1, &labels[index], row.visible, row.style)
+                }
+                _ => String::new(),
+            },
+            RingSelection::Google(index) => match (calendar.as_ref(), labels_ok) {
+                (Some(calendar), true) if index < calendar.google_collections.len() => {
+                    let row = &calendar.google_collections[index];
+                    let label_index = calendar.collections.len() + index;
+                    calendar_item_text(row_index + 1, &labels[label_index], row.visible, row.style)
+                }
+                _ => String::new(),
+            },
+        };
         widest = widest.max(text.chars().count());
         texts.push(text);
     }
@@ -648,16 +1068,31 @@ unsafe fn sync_controls(hwnd: HWND) {
     if c.list.is_null() {
         return;
     }
-    let count = (*d).draft.len();
+    let local_len = (*d).draft.len();
+    let rows = ordered_rows(&(*d).draft, (*d).calendar.as_ref(), &(*d).order);
+    let count = rows.len();
     let selected = (*d).selected.filter(|index| *index < count);
     (*d).selected = selected;
-    let has_selection = selected.is_some();
-    let visible = selected
-        .and_then(|index| {
-            let rings = &(*d).draft.rings;
-            rings.get(index).map(|ring| ring.visible)
-        })
-        .unwrap_or(false);
+    let selection = selected.and_then(|index| rows.get(index).copied());
+    let local = match selection {
+        Some(RingSelection::Local(index)) => Some(index),
+        _ => None,
+    };
+    let visible = match selection {
+        Some(RingSelection::Local(index)) => (&(*d).draft.rings).get(index).map(|ring| ring.visible),
+        Some(RingSelection::Yandex(index)) => (*d)
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.collections.get(index))
+            .map(|row| row.visible),
+        Some(RingSelection::Google(index)) => (*d)
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.google_collections.get(index))
+            .map(|row| row.visible),
+        None => None,
+    }
+    .unwrap_or(false);
     let enabled = |value: bool| -> i32 {
         if value {
             1
@@ -665,23 +1100,23 @@ unsafe fn sync_controls(hwnd: HWND) {
             0
         }
     };
+    let local_controls = local_controls_enabled(selection, local_len);
 
-    EnableWindow(c.add, 1);
+    EnableWindow(c.add, enabled(local_controls.add));
     EnableWindow(c.apply, 1);
     EnableWindow(c.cancel, 1);
-    EnableWindow(c.replace, enabled(has_selection));
-    EnableWindow(c.delete, enabled(has_selection));
-    EnableWindow(c.color, enabled(has_selection));
-    EnableWindow(c.toggle, enabled(has_selection));
-    EnableWindow(c.thickness, enabled(has_selection));
-    EnableWindow(c.up, enabled(selected.map(|i| i > 0).unwrap_or(false)));
-    EnableWindow(
-        c.down,
-        enabled(selected.map(|i| i + 1 < count).unwrap_or(false)),
-    );
-    EnableWindow(c.countdown, enabled(has_selection && visible));
+    EnableWindow(c.replace, enabled(local_controls.replace));
+    EnableWindow(c.delete, enabled(local_controls.delete));
+    // Toggle works for local AND calendar rows (it is the old button next to
+    // the owner-drawn checkbox); order works for any selected ring.
+    EnableWindow(c.toggle, enabled(selection.is_some()));
+    EnableWindow(c.up, enabled(selected.is_some_and(|index| index > 0)));
+    EnableWindow(c.down, enabled(selected.is_some_and(|index| index + 1 < count)));
+    EnableWindow(c.color, enabled(selected.is_some()));
+    EnableWindow(c.thickness, enabled(selected.is_some()));
+    EnableWindow(c.countdown, enabled(local.is_some() && visible));
 
-    let toggle_text = if has_selection && visible {
+    let toggle_text = if selection.is_some() && visible {
         "Скрыть"
     } else {
         "Показать"
@@ -689,16 +1124,12 @@ unsafe fn sync_controls(hwnd: HWND) {
     let toggle_w = wide(toggle_text);
     SetWindowTextW(c.toggle, toggle_w.as_ptr());
 
-    let index = match selected {
-        Some(index) => {
-            let thickness = (&(*d).draft.rings)[index].thickness;
-            thickness as usize - 1
-        }
-        None => usize::MAX,
-    };
+    let index = selected_thickness(selection, &(*d).draft, (*d).calendar.as_ref())
+        .map(|thickness| thickness as usize - 1)
+        .unwrap_or(usize::MAX);
     SendMessageW(c.thickness, CB_SETCURSEL, index, 0);
 
-    let checked = selected
+    let checked = local
         .map(|index| (*d).draft.countdown == Some(index))
         .unwrap_or(false);
     SendMessageW(
@@ -715,6 +1146,48 @@ unsafe fn sync_controls(hwnd: HWND) {
     let summary = summary_text(&(*d).draft);
     let summary_w = wide(&summary);
     SetWindowTextW(c.summary, summary_w.as_ptr());
+
+    // Shared ring options: shown only when a calendar draft exists.
+    let has_calendar = (*d).calendar.is_some();
+    for control in [
+        c.gap_label,
+        c.gap_minus,
+        c.gap_value,
+        c.gap_plus,
+        c.days_label,
+        c.days_inside,
+        c.days_outside,
+    ] {
+        ShowWindow(control, if has_calendar { SW_SHOW } else { SW_HIDE });
+    }
+    let (gap, days_inside) = (*d)
+        .calendar
+        .as_ref()
+        .map(|calendar| {
+            (
+                calendar.appearance.gap,
+                calendar.appearance.weekdays == WeekdaysPlacement::Inside,
+            )
+        })
+        .unwrap_or((2, true));
+    let gap_w = wide(&gap.to_string());
+    SetWindowTextW(c.gap_value, gap_w.as_ptr());
+    SendMessageW(
+        c.days_inside,
+        BM_SETCHECK,
+        if days_inside { BST_CHECKED as WPARAM } else { 0 },
+        0,
+    );
+    SendMessageW(
+        c.days_outside,
+        BM_SETCHECK,
+        if !days_inside { BST_CHECKED as WPARAM } else { 0 },
+        0,
+    );
+    EnableWindow(c.gap_minus, enabled(has_calendar && gap > MIN_RING_GAP));
+    EnableWindow(c.gap_plus, enabled(has_calendar && gap < MAX_RING_GAP));
+    EnableWindow(c.days_inside, enabled(has_calendar));
+    EnableWindow(c.days_outside, enabled(has_calendar));
 }
 
 /// DPI-scaled placement. The listbox takes the free middle and the button
@@ -745,8 +1218,9 @@ unsafe fn layout_dialog(hwnd: HWND) {
     let row_c_y = bottom_y - gap - button_height;
     let row_b_y = row_c_y - gap - button_height;
     let row_a_y = row_b_y - gap - button_height;
+    let opts_y = row_a_y - gap - button_height;
     let summary_height = scale_dip(20, dpi);
-    let summary_y = row_a_y - gap - summary_height;
+    let summary_y = opts_y - gap - summary_height;
     let list_top = scale_dip(46, dpi);
     let list_height = (summary_y - gap - list_top).max(scale_dip(80, dpi));
     let content_width = width - 2 * margin;
@@ -810,6 +1284,27 @@ unsafe fn layout_dialog(hwnd: HWND) {
         scale_dip(260, dpi).min(remaining),
         button_height,
     );
+
+    // T-005 shared ring options in the same window: gap 0..=8 and weekdays.
+    let mut how_x = margin;
+    let small_label_h = scale_dip(20, dpi);
+    let gap_label_w = scale_dip(84, dpi);
+    place(c.gap_label, how_x, opts_y + scale_dip(4, dpi), gap_label_w, small_label_h);
+    how_x += gap_label_w;
+    let step_w = scale_dip(26, dpi);
+    place(c.gap_minus, how_x, opts_y, step_w, button_height);
+    how_x += step_w;
+    place(c.gap_value, how_x, opts_y + scale_dip(4, dpi), scale_dip(24, dpi), small_label_h);
+    how_x += scale_dip(24, dpi);
+    place(c.gap_plus, how_x, opts_y, step_w, button_height);
+    how_x += step_w + gap;
+    let days_label_w = scale_dip(86, dpi);
+    place(c.days_label, how_x, opts_y + scale_dip(4, dpi), days_label_w, small_label_h);
+    how_x += days_label_w;
+    let radio_w = scale_dip(84, dpi);
+    place(c.days_inside, how_x, opts_y, radio_w, button_height);
+    how_x += radio_w;
+    place(c.days_outside, how_x, opts_y, radio_w, button_height);
 
     let apply_width = scale_dip(110, dpi);
     let cancel_width = scale_dip(100, dpi);
@@ -938,19 +1433,61 @@ unsafe fn preview_edit(hwnd: HWND, edit: Edit) {
         return;
     }
     let previous = (*dialog).draft.clone();
-    let selected = (*dialog).selected;
-    let Some(change) = apply_edit(&previous, selected, &edit) else {
+    let calendar = (*dialog).calendar.clone();
+    let order = (*dialog).order.clone();
+    let rows = ordered_rows(&previous, calendar.as_ref(), &order);
+    let selection = (*dialog).selected.and_then(|index| rows.get(index).copied());
+    let local_selected = match selection {
+        Some(RingSelection::Local(index)) => Some(index),
+        _ if matches!(edit, Edit::Add(_)) => None,
+        _ => {
+            sync_controls(hwnd);
+            return;
+        }
+    };
+    let Some(change) = apply_edit(&previous, local_selected, &edit) else {
         sync_controls(hwnd);
         return;
     };
     if change.list == previous {
-        (*dialog).selected = change.selected;
+        (*dialog).selected = change
+            .selected
+            .and_then(|local| rows.iter().position(|s| *s == RingSelection::Local(local)));
         sync_controls(hwnd);
         return;
     }
+    // The unified order follows local edits: a removed token vanishes without
+    // disturbing the neighbours, an added ring lands at the end. Replacing a
+    // file keeps the ring's slot even though its content hash (token) changes.
+    let old_tokens = super::local_ring_order_tokens(&previous);
+    let new_tokens = super::local_ring_order_tokens(&change.list);
+    let mut next_order = normalize_ring_order(&change.list, calendar.as_ref(), &order);
+    if let (Edit::Replace(_), Some(RingSelection::Local(old_index))) = (&edit, selection) {
+        if let (Some(old_token), Some(new_token)) =
+            (old_tokens.get(old_index), new_tokens.get(old_index))
+        {
+            if let Some(position) = order.iter().position(|token| token == old_token) {
+                if let Some(now) = next_order.iter().position(|token| token == new_token) {
+                    let token = next_order.remove(now);
+                    next_order.insert(position.min(next_order.len()), token);
+                }
+            }
+        }
+    }
+    let next_rows = ordered_rows(&change.list, calendar.as_ref(), &next_order);
+    let next_selected = change
+        .selected
+        .and_then(|local| next_rows.iter().position(|s| *s == RingSelection::Local(local)));
     (*dialog).busy = true;
     let owner = (*dialog).owner;
-    match super::preview_rings(owner, &change.list) {
+    // Pass the dialog's own calendar draft explicitly: the preview must use
+    // exactly the drafts this dialog currently owns, never a shell snapshot.
+    match super::preview_rings_with_appearance(
+        owner,
+        &change.list,
+        calendar.as_ref(),
+        Some(&next_order),
+    ) {
         Ok(()) => {
             if (*dialog).done {
                 (*dialog).busy = false;
@@ -959,7 +1496,8 @@ unsafe fn preview_edit(hwnd: HWND, edit: Edit) {
             let warnings = compute_warnings(&change.list);
             (*dialog).draft = change.list;
             (*dialog).warnings = warnings;
-            (*dialog).selected = change.selected;
+            (*dialog).order = next_order;
+            (*dialog).selected = next_selected;
             (*dialog).busy = false;
             refresh_list(hwnd);
         }
@@ -967,7 +1505,12 @@ unsafe fn preview_edit(hwnd: HWND, edit: Edit) {
             // The failed candidate never became the draft. Preview the
             // unchanged previous draft again so the clock frame and preview
             // state agree with the rolled-back draft.
-            let restored = super::preview_rings(owner, &previous);
+            let restored = super::preview_rings_with_appearance(
+                owner,
+                &previous,
+                calendar.as_ref(),
+                Some(&order),
+            );
             let mut message = format!(
                 "Изменение не принято:\n{error}\n\nЧерновик возвращён к предыдущему состоянию."
             );
@@ -978,6 +1521,64 @@ unsafe fn preview_edit(hwnd: HWND, edit: Edit) {
             }
             // busy stays true while the modal box is up; the controls that
             // auto-toggled (check box, combobox) are restored after it closes.
+            show_error(hwnd, &message);
+            (*dialog).busy = false;
+            sync_controls(hwnd);
+        }
+    }
+}
+
+/// Preview one colour/thickness edit of a calendar row together with the
+/// current local draft. On any error the previous calendar draft and frame
+/// stay and the message explains why the value was not accepted.
+unsafe fn preview_calendar_edit(hwnd: HWND, selection: RingSelection, edit: Edit) {
+    let dialog = dialog_ptr(hwnd);
+    if dialog.is_null() || (*dialog).busy || (*dialog).done {
+        return;
+    }
+    let previous = (*dialog).draft.clone();
+    let order = (*dialog).order.clone();
+    let Some(previous_calendar) = (*dialog).calendar.clone() else {
+        sync_controls(hwnd);
+        return;
+    };
+    let Some(next_calendar) = apply_calendar_edit(&previous_calendar, selection, &edit) else {
+        sync_controls(hwnd);
+        return;
+    };
+    if next_calendar == previous_calendar {
+        sync_controls(hwnd);
+        return;
+    }
+    (*dialog).busy = true;
+    let owner = (*dialog).owner;
+    match super::preview_rings_with_appearance(owner, &previous, Some(&next_calendar), Some(&order)) {
+        Ok(()) => {
+            if (*dialog).done {
+                (*dialog).busy = false;
+                return;
+            }
+            (*dialog).calendar = Some(next_calendar);
+            (*dialog).busy = false;
+            refresh_list(hwnd);
+        }
+        Err(error) => {
+            // The failed candidate never became the draft: keep the previous
+            // accepted calendar draft and preview it again with the local one.
+            let restored = super::preview_rings_with_appearance(
+                owner,
+                &previous,
+                Some(&previous_calendar),
+                Some(&order),
+            );
+            let mut message = format!(
+                "Изменение не принято:\n{error}\n\nЧерновик возвращён к предыдущему состоянию."
+            );
+            if let Err(restore_error) = restored {
+                message.push_str(&format!(
+                    "\n\nНе удалось вернуть прежний предпросмотр: {restore_error}"
+                ));
+            }
             show_error(hwnd, &message);
             (*dialog).busy = false;
             sync_controls(hwnd);
@@ -1008,10 +1609,10 @@ unsafe fn on_replace(hwnd: HWND) {
     if dialog.is_null() || (*dialog).busy || (*dialog).done {
         return;
     }
-    let Some(selected) = (*dialog)
-        .selected
-        .filter(|index| *index < (*dialog).draft.len())
-    else {
+    let replace_rows = ordered_rows(&(*dialog).draft, (*dialog).calendar.as_ref(), &(*dialog).order);
+    let Some(selected) = (*dialog).selected.filter(|index| {
+        matches!(replace_rows.get(*index), Some(RingSelection::Local(_)))
+    }) else {
         sync_controls(hwnd);
         return;
     };
@@ -1037,16 +1638,29 @@ unsafe fn on_color(hwnd: HWND) {
     if dialog.is_null() || (*dialog).busy || (*dialog).done {
         return;
     }
-    let Some(selected) = (*dialog)
-        .selected
-        .filter(|index| *index < (*dialog).draft.len())
-    else {
+    let calendar = (*dialog).calendar.clone();
+    let order = (*dialog).order.clone();
+    let rows = ordered_rows(&(*dialog).draft, calendar.as_ref(), &order);
+    let Some(selected) = (*dialog).selected.filter(|index| *index < rows.len()) else {
         sync_controls(hwnd);
         return;
     };
-    let initial = {
-        let color = &(&(*dialog).draft.rings)[selected].color;
-        colorref_from_hex(color).unwrap_or(0)
+    let Some(selection) = rows.get(selected).copied() else {
+        sync_controls(hwnd);
+        return;
+    };
+    let initial = match selection {
+        RingSelection::Local(index) => {
+            colorref_from_hex(&(&(*dialog).draft.rings)[index].color).unwrap_or(0)
+        }
+        RingSelection::Yandex(index) => match calendar.as_ref() {
+            Some(calendar) => colorref_from_rgb(calendar.collections[index].style.color),
+            None => return,
+        },
+        RingSelection::Google(index) => match calendar.as_ref() {
+            Some(calendar) => colorref_from_rgb(calendar.google_collections[index].style.color),
+            None => return,
+        },
     };
     let Some(rgb) = choose_color(hwnd, dialog, initial) else {
         return;
@@ -1055,14 +1669,39 @@ unsafe fn on_color(hwnd: HWND) {
         return;
     }
     let hex = hex_from_colorref(rgb);
-    let same_color = {
-        let color = &(&(*dialog).draft.rings)[selected].color;
-        color.eq_ignore_ascii_case(&hex)
-    };
-    if same_color {
-        return;
+    match selection {
+        RingSelection::Local(index) => {
+            let same_color = (&(*dialog).draft.rings)
+                .get(index)
+                .is_some_and(|ring| ring.color.eq_ignore_ascii_case(&hex));
+            if same_color {
+                return;
+            }
+            preview_edit(hwnd, Edit::SetColor(hex));
+        }
+        RingSelection::Yandex(index) => {
+            let same_color = (*dialog)
+                .calendar
+                .as_ref()
+                .and_then(|calendar| calendar.collections.get(index))
+                .is_some_and(|row| row.style.color == rgb_from_colorref(rgb));
+            if same_color {
+                return;
+            }
+            preview_calendar_edit(hwnd, selection, Edit::SetColor(hex));
+        }
+        RingSelection::Google(index) => {
+            let same_color = (*dialog)
+                .calendar
+                .as_ref()
+                .and_then(|calendar| calendar.google_collections.get(index))
+                .is_some_and(|row| row.style.color == rgb_from_colorref(rgb));
+            if same_color {
+                return;
+            }
+            preview_calendar_edit(hwnd, selection, Edit::SetColor(hex));
+        }
     }
-    preview_edit(hwnd, Edit::SetColor(hex));
 }
 
 unsafe fn on_thickness_changed(hwnd: HWND) {
@@ -1079,7 +1718,15 @@ unsafe fn on_thickness_changed(hwnd: HWND) {
         sync_controls(hwnd);
         return;
     };
-    preview_edit(hwnd, Edit::SetThickness(thickness));
+    let calendar = (*dialog).calendar.clone();
+    let order = (*dialog).order.clone();
+    let rows = ordered_rows(&(*dialog).draft, calendar.as_ref(), &order);
+    let selection = (*dialog).selected.and_then(|index| rows.get(index).copied());
+    match selection {
+        Some(RingSelection::Local(_)) => preview_edit(hwnd, Edit::SetThickness(thickness)),
+        Some(selection) => preview_calendar_edit(hwnd, selection, Edit::SetThickness(thickness)),
+        None => sync_controls(hwnd),
+    }
 }
 
 unsafe fn on_countdown(hwnd: HWND) {
@@ -1089,10 +1736,14 @@ unsafe fn on_countdown(hwnd: HWND) {
     }
     let checked = SendMessageW((*dialog).controls.countdown, BM_GETCHECK, 0, 0)
         == BST_CHECKED as LRESULT;
-    let Some(selected) = (*dialog)
-        .selected
-        .filter(|index| *index < (*dialog).draft.len())
-    else {
+    let rows = ordered_rows(&(*dialog).draft, (*dialog).calendar.as_ref(), &(*dialog).order);
+    let selected = (*dialog).selected.and_then(|index| rows.get(index).copied()).and_then(|selection| {
+        match selection {
+            RingSelection::Local(index) => Some(index),
+            _ => None,
+        }
+    });
+    let Some(selected) = selected else {
         sync_controls(hwnd);
         return;
     };
@@ -1109,8 +1760,88 @@ unsafe fn on_countdown(hwnd: HWND) {
     }
 }
 
-/// Apply validates, saves and only then closes the dialog. Any error keeps the
-/// dialog open with the draft intact; the saved set is not claimed as changed.
+/// Bounded wait for the receipt of this exact appearance request id. The
+/// coordinator accepts commands asynchronously, so Ok(()) of set_appearance is
+/// only a queued command, never a success. Queued messages keep flowing (the
+/// main window's view notifications arrive through them); the dialog is busy
+/// and cannot be closed while waiting. A timeout or a missing view is an error,
+/// never a success, and the dialog stays open for a safe retry.
+const CALENDAR_APPLY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What one pumped message did while waiting for the receipt.
+enum PumpedMessage {
+    Handled,
+    Empty,
+    Quit,
+}
+
+unsafe fn pump_message(hwnd: HWND) -> PumpedMessage {
+    let mut message: MSG = zeroed();
+    if PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) == 0 {
+        return PumpedMessage::Empty;
+    }
+    if message.message == WM_QUIT {
+        // Never swallow a quit: put it back for the dialog's outer loop so it
+        // can end the modal loop instead of spinning here until the timeout.
+        PostQuitMessage(message.wParam as i32);
+        return PumpedMessage::Quit;
+    }
+    if IsDialogMessageW(hwnd, &message) == 0 {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    PumpedMessage::Handled
+}
+
+/// Result of waiting for the receipt of the exact appearance request.
+enum ReceiptWait {
+    Confirmed,
+    Failed(String),
+    /// The thread received WM_QUIT (re-posted for the outer modal loop).
+    Quit,
+}
+
+unsafe fn wait_for_calendar_receipt(hwnd: HWND, request: u64) -> ReceiptWait {
+    let deadline = Instant::now() + CALENDAR_APPLY_TIMEOUT;
+    loop {
+        if let Some(outcome) = super::rings_calendar_apply_receipt(request) {
+            return match outcome {
+                Ok(()) => ReceiptWait::Confirmed,
+                Err(error) => ReceiptWait::Failed(error),
+            };
+        }
+        if Instant::now() >= deadline {
+            return ReceiptWait::Failed(format!(
+                "Сохранение оформления календарей не подтверждено за {} с: координатор календарей не ответил. Черновик остался открытым — повторите «Применить».",
+                CALENDAR_APPLY_TIMEOUT.as_secs()
+            ));
+        }
+        loop {
+            match pump_message(hwnd) {
+                PumpedMessage::Handled => continue,
+                PumpedMessage::Empty => break,
+                PumpedMessage::Quit => return ReceiptWait::Quit,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn calendar_apply_error(local_changed: bool, error: &str) -> String {
+    let headline = if local_changed {
+        "Локальные расписания сохранены, но оформление календарей не применено"
+    } else {
+        "Оформление календарей не применено"
+    };
+    format!(
+        "{headline}:\n\n{error}\n\nЧерновик календарей остался открытым — повторите «Применить». Если локальные расписания уже были записаны (сейчас или ранее), «Отмена» закроет окно, но не откатит их: расписания и оформление календарей сохраняются раздельно."
+    )
+}
+
+/// Apply saves the local list (only when it changed), then queues the calendar
+/// appearance update and waits for the receipt of its exact request id. Any
+/// error keeps the dialog open with the draft intact; a confirmed receipt
+/// closes it; WM_QUIT aborts the wait without claiming success.
 unsafe fn apply_draft(hwnd: HWND) {
     let dialog = dialog_ptr(hwnd);
     if dialog.is_null() || (*dialog).busy || (*dialog).done {
@@ -1118,12 +1849,11 @@ unsafe fn apply_draft(hwnd: HWND) {
     }
     (*dialog).busy = true;
     let draft = (*dialog).draft.clone();
+    let calendar = (*dialog).calendar.clone();
     let owner = (*dialog).owner;
-    match super::commit_rings(owner, &draft) {
-        Ok(()) => {
-            (*dialog).busy = false;
-            close_dialog(hwnd);
-        }
+
+    let local_changed = match super::commit_rings_if_changed(owner, &draft) {
+        Ok(changed) => changed,
         Err(error) => {
             (*dialog).busy = false;
             show_error(
@@ -1133,8 +1863,58 @@ unsafe fn apply_draft(hwnd: HWND) {
                 ),
             );
             sync_controls(hwnd);
+            return;
+        }
+    };
+
+    // The unified order is part of the same Apply. It is written only when it
+    // differs from the saved order; an error is shown, never reported as success.
+    let order_to_save = (*dialog).order.clone();
+    if let Err(error) = super::commit_ring_order_if_changed(&order_to_save) {
+        (*dialog).busy = false;
+        show_error(
+            hwnd,
+            &format!(
+                "Не удалось применить порядок колец:\n\n{error}\n\nЧерновик остался открытым; повторите «Применить»."
+            ),
+        );
+        sync_controls(hwnd);
+        return;
+    }
+
+    if let Some(calendar) = calendar {
+        match super::rings_calendar_apply_start(&calendar) {
+            Ok(None) => {}
+            Ok(Some(request)) => match wait_for_calendar_receipt(hwnd, request) {
+                ReceiptWait::Confirmed => {
+                    (*dialog).busy = false;
+                    close_dialog(hwnd);
+                    return;
+                }
+                ReceiptWait::Failed(error) => {
+                    (*dialog).busy = false;
+                    show_error(hwnd, &calendar_apply_error(local_changed, &error));
+                    sync_controls(hwnd);
+                    return;
+                }
+                ReceiptWait::Quit => {
+                    // The application is shutting down. Claim neither success
+                    // nor a modal error; the re-posted WM_QUIT ends the outer
+                    // modal loop at once, without waiting for the timeout.
+                    (*dialog).busy = false;
+                    return;
+                }
+            },
+            Err(error) => {
+                (*dialog).busy = false;
+                show_error(hwnd, &calendar_apply_error(local_changed, &error));
+                sync_controls(hwnd);
+                return;
+            }
         }
     }
+    (*dialog).busy = false;
+    close_dialog(hwnd);
 }
 
 /// Cancel, Esc and the close box all take the same path: destroy without
@@ -1147,6 +1927,137 @@ unsafe fn close_dialog(hwnd: HWND) {
     (*dialog).busy = true;
     DestroyWindow(hwnd);
     (*dialog).busy = false;
+}
+
+/// Toggle visibility of the row under one listbox index through the SAME
+/// immediate-preview path as every other draft edit. Local goes through
+/// Edit::ToggleVisible; a calendar row flips only its draft.visible (never the
+/// subscription). A refused preview rolls the value back and explains why.
+unsafe fn toggle_visibility_at_row(hwnd: HWND, row_index: usize) {
+    let dialog = dialog_ptr(hwnd);
+    if dialog.is_null() || (*dialog).busy || (*dialog).done {
+        return;
+    }
+    let rows = ordered_rows(&(*dialog).draft, (*dialog).calendar.as_ref(), &(*dialog).order);
+    let Some(selection) = rows.get(row_index).copied() else {
+        sync_controls(hwnd);
+        return;
+    };
+    (*dialog).selected = Some(row_index);
+    match selection {
+        RingSelection::Local(_) => preview_edit(hwnd, Edit::ToggleVisible),
+        _ => preview_calendar_edit(hwnd, selection, Edit::ToggleVisible),
+    }
+}
+
+/// Pure move plan for one unified-order step. It swaps the concrete ROWS
+/// (never just equal tokens): identical local schedules with different
+/// colours/thicknesses share a token, and a token-only swap would be a no-op.
+/// The next order is derived from the swapped row identities (position in the
+/// old row vector), the local list is reordered to the new relative local
+/// order with the countdown following its ring. None = no selection / edge.
+pub(crate) fn plan_ring_move(
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    order: &[String],
+    selected: usize,
+    delta: isize,
+) -> Option<(ScheduleList, Vec<String>, usize)> {
+    let rows = ordered_rows(list, calendar, order);
+    if selected >= rows.len() {
+        return None;
+    }
+    let target_signed = selected as isize + delta;
+    if target_signed < 0 || target_signed as usize >= rows.len() {
+        return None;
+    }
+    let target = target_signed as usize;
+    if target == selected {
+        return None;
+    }
+    let mut next_rows = rows.clone();
+    next_rows.swap(selected, target);
+    let mut next_order = Vec::with_capacity(rows.len());
+    for selection in &next_rows {
+        let old_position = rows.iter().position(|row| row == selection)?;
+        next_order.push(order.get(old_position)?.clone());
+    }
+    let next_list = reorder_local_list_for_rows(list, &next_rows);
+    Some((next_list, next_order, target))
+}
+
+/// Move the selected row one step in the ONE unified local+calendar order.
+/// The order token list is swapped; the local ScheduleList is then reordered
+/// to the new relative order of its tokens (countdown stays on the same
+/// schedule). Any preview refusal restores the previous draft, order and frame.
+unsafe fn move_selected_row(hwnd: HWND, delta: isize) {
+    let dialog = dialog_ptr(hwnd);
+    if dialog.is_null() || (*dialog).busy || (*dialog).done {
+        return;
+    }
+    let previous_draft = (*dialog).draft.clone();
+    let previous_calendar = (*dialog).calendar.clone();
+    let previous_order = (*dialog).order.clone();
+    let rows = ordered_rows(&previous_draft, previous_calendar.as_ref(), &previous_order);
+    let Some(selected) = (*dialog).selected.filter(|index| *index < rows.len()) else {
+        sync_controls(hwnd);
+        return;
+    };
+    // T-004 fix: a local ring's token hashes only its schedule content, so two
+    // identical schedules with different colours/thicknesses share a token.
+    // Swapping equal tokens would be a no-op. Swap the concrete ROWS instead
+    // and rebuild the token order from those row identities.
+    let Some((next_list, next_order, target)) = plan_ring_move(
+        &previous_draft,
+        previous_calendar.as_ref(),
+        &previous_order,
+        selected,
+        delta,
+    ) else {
+        sync_controls(hwnd);
+        return;
+    };
+    let next_warnings = compute_warnings(&next_list);
+    (*dialog).busy = true;
+    let owner = (*dialog).owner;
+    match super::preview_rings_with_appearance(
+        owner,
+        &next_list,
+        previous_calendar.as_ref(),
+        Some(&next_order),
+    ) {
+        Ok(()) => {
+            if (*dialog).done {
+                (*dialog).busy = false;
+                return;
+            }
+            (*dialog).draft = next_list;
+            (*dialog).warnings = next_warnings;
+            (*dialog).order = next_order;
+            (*dialog).selected = Some(target);
+            (*dialog).busy = false;
+            refresh_list(hwnd);
+        }
+        Err(error) => {
+            let restored = super::preview_rings_with_appearance(
+                owner,
+                &previous_draft,
+                previous_calendar.as_ref(),
+                Some(&previous_order),
+            );
+            let mut message = format!(
+                "Перестановка не принята:\n{error}\n\nЧерновик возвращён к предыдущему состоянию."
+            );
+            if let Err(restore_error) = restored {
+                message.push_str(&format!(
+                    "\n\nНе удалось вернуть прежний предпросмотр: {restore_error}"
+                ));
+            }
+            show_error(hwnd, &message);
+            (*dialog).busy = false;
+            sync_controls(hwnd);
+        }
+    }
 }
 
 unsafe fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
@@ -1198,17 +2109,51 @@ unsafe fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         }
         ID_TOGGLE => {
             if notification == BN_CLICKED {
-                preview_edit(hwnd, Edit::ToggleVisible);
+                if let Some(selected) = (*dialog).selected {
+                    toggle_visibility_at_row(hwnd, selected);
+                } else {
+                    sync_controls(hwnd);
+                }
             }
         }
         ID_UP => {
             if notification == BN_CLICKED {
-                preview_edit(hwnd, Edit::MoveUp);
+                move_selected_row(hwnd, -1);
             }
         }
         ID_DOWN => {
             if notification == BN_CLICKED {
-                preview_edit(hwnd, Edit::MoveDown);
+                move_selected_row(hwnd, 1);
+            }
+        }
+        ID_GAP_DEC | ID_GAP_INC => {
+            if notification == BN_CLICKED {
+                let Some(calendar) = (*dialog).calendar.as_ref() else {
+                    sync_controls(hwnd);
+                    return;
+                };
+                let gap = calendar.appearance.gap;
+                let next = if id == ID_GAP_DEC {
+                    gap.checked_sub(1)
+                } else {
+                    (gap < MAX_RING_GAP).then_some(gap + 1)
+                };
+                match next {
+                    Some(next) => {
+                        preview_calendar_edit(hwnd, RingSelection::Local(0), Edit::SetGap(next))
+                    }
+                    None => sync_controls(hwnd),
+                }
+            }
+        }
+        ID_DAYS_INSIDE | ID_DAYS_OUTSIDE => {
+            if notification == BN_CLICKED {
+                let placement = if id == ID_DAYS_INSIDE {
+                    WeekdaysPlacement::Inside
+                } else {
+                    WeekdaysPlacement::Outside
+                };
+                preview_calendar_edit(hwnd, RingSelection::Local(0), Edit::SetWeekdays(placement));
             }
         }
         ID_COLOR => {
@@ -1265,6 +2210,11 @@ unsafe fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
             (*dialog).dpi = new_dpi;
         }
     }
+    // Owner-drawn row height is DPI-scaled too: keep it in step with the font.
+    let list_control = (*dialog).controls.list;
+    if !list_control.is_null() {
+        SendMessageW(list_control, LB_SETITEMHEIGHT, 0, ring_row_height((*dialog).dpi) as LPARAM);
+    }
     let suggested = lparam as *const RECT;
     if !suggested.is_null() {
         let rect = *suggested;
@@ -1305,6 +2255,308 @@ unsafe fn refresh_warnings_if_week_changed(hwnd: HWND) {
     (*dialog).week_monday = current;
     (*dialog).warnings = warnings;
     refresh_list(hwnd);
+}
+
+// ---- owner-drawn unified list: checkbox, swatch, hit-test, subclass -----
+
+const RING_ROW_HEIGHT_DIP: i32 = 24;
+const RING_ROW_PAD_DIP: i32 = 4;
+const RING_ROW_CHECK_DIP: i32 = 16;
+const RING_ROW_GAP_DIP: i32 = 6;
+const RING_ROW_SWATCH_DIP: i32 = 12;
+
+pub(crate) fn ring_row_height(dpi: u32) -> i32 {
+    scale_dip(RING_ROW_HEIGHT_DIP, dpi).max(1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RingRowRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+impl RingRowRect {
+    fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.left && x < self.right && y >= self.top && y < self.bottom
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RingRowLayout {
+    check: RingRowRect,
+    swatch: RingRowRect,
+    text_left: i32,
+}
+
+fn ring_row_layout(dpi: u32, row_height: i32, scroll_x: i32) -> RingRowLayout {
+    let pad = scale_dip(RING_ROW_PAD_DIP, dpi);
+    let check = scale_dip(RING_ROW_CHECK_DIP, dpi);
+    let gap = scale_dip(RING_ROW_GAP_DIP, dpi);
+    let swatch = scale_dip(RING_ROW_SWATCH_DIP, dpi);
+    let left = pad - scroll_x;
+    let check_top = ((row_height - check) / 2).max(0);
+    let swatch_top = ((row_height - swatch) / 2).max(0);
+    let swatch_left = left + check + gap;
+    RingRowLayout {
+        check: RingRowRect { left, top: check_top, right: left + check, bottom: check_top + check },
+        swatch: RingRowRect {
+            left: swatch_left,
+            top: swatch_top,
+            right: swatch_left + swatch,
+            bottom: swatch_top + swatch,
+        },
+        text_left: swatch_left + swatch + gap,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RingRowHit {
+    Checkbox,
+    Row,
+    Outside,
+}
+
+/// Classify a point relative to the item's top-left corner. Only the checkbox
+/// itself toggles visibility; the swatch and the text are the ordinary "select
+/// this row" area. The horizontal scroll moves the checkbox out of sight.
+pub(crate) fn ring_row_hit_test(dpi: u32, row_height: i32, scroll_x: i32, x: i32, y: i32) -> RingRowHit {
+    if y < 0 || y >= row_height {
+        return RingRowHit::Outside;
+    }
+    let layout = ring_row_layout(dpi, row_height, scroll_x);
+    if layout.check.contains(x, y) {
+        RingRowHit::Checkbox
+    } else {
+        RingRowHit::Row
+    }
+}
+
+/// The current draft face (visibility + colour) of the row under one listbox
+/// index; None when there is no draft row for it -> the row draws no checkbox.
+pub(crate) fn ring_row_face(
+    list: &ScheduleList,
+    calendar: Option<&CalendarAppearanceDraft>,
+    order: &[String],
+    index: usize,
+) -> Option<(bool, [u8; 3])> {
+    let rows = ordered_rows(list, calendar, order);
+    match *rows.get(index)? {
+        RingSelection::Local(i) => {
+            let ring = list.rings.get(i)?;
+            Some((
+                ring.visible,
+                rgb_from_hex(&ring.color).unwrap_or([0x80, 0x80, 0x80]),
+            ))
+        }
+        RingSelection::Yandex(i) => {
+            let row = calendar?.collections.get(i)?;
+            Some((row.visible, row.style.color))
+        }
+        RingSelection::Google(i) => {
+            let row = calendar?.google_collections.get(i)?;
+            Some((row.visible, row.style.color))
+        }
+    }
+}
+
+unsafe fn ring_row_text(dialog: *mut Dialog, index: usize) -> Option<String> {
+    let rows = ordered_rows(&(*dialog).draft, (*dialog).calendar.as_ref(), &(*dialog).order);
+    let selection = *rows.get(index)?;
+    match selection {
+        RingSelection::Local(i) => {
+            Some(item_text_numbered(&(*dialog).draft, i, index + 1, &(*dialog).warnings))
+        }
+        RingSelection::Yandex(i) => {
+            let calendar = (*dialog).calendar.as_ref()?;
+            let label = (&(*dialog).calendar_labels).get(i)?;
+            let row = calendar.collections.get(i)?;
+            Some(calendar_item_text(index + 1, label, row.visible, row.style))
+        }
+        RingSelection::Google(i) => {
+            let calendar = (*dialog).calendar.as_ref()?;
+            let label_index = calendar.collections.len() + i;
+            let label = (&(*dialog).calendar_labels).get(label_index)?;
+            let row = calendar.google_collections.get(i)?;
+            Some(calendar_item_text(index + 1, label, row.visible, row.style))
+        }
+    }
+}
+
+/// WM_DRAWITEM for the owner-drawn unified list. A missing or stale index
+/// paints only the background (no checkbox, no swatch).
+unsafe fn draw_ring_item(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+    let d = dialog_ptr(hwnd);
+    if d.is_null() || lparam == 0 {
+        return 0;
+    }
+    let item = &*(lparam as *const DRAWITEMSTRUCT);
+    if item.CtlType != ODT_LISTBOX || item.CtlID != ID_LIST as u32 {
+        return 0;
+    }
+    if item.hwndItem != (*d).controls.list {
+        return 0;
+    }
+    let hdc = item.hDC;
+    if hdc.is_null() {
+        return 1;
+    }
+    let selected = (item.itemState & ODS_SELECTED) != 0;
+    let disabled = (item.itemState & ODS_DISABLED) != 0;
+    let rect = item.rcItem;
+    let background = GetSysColor(if selected { COLOR_HIGHLIGHT } else { COLOR_WINDOW });
+    let brush = CreateSolidBrush(background);
+    if !brush.is_null() {
+        FillRect(hdc, &rect, brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+    let index = item.itemID as usize;
+    let Some(text) = ring_row_text(d, index) else {
+        return 1;
+    };
+    let Some((visible, color)) = ring_row_face(
+        &(*d).draft,
+        (*d).calendar.as_ref(),
+        &(*d).order,
+        index,
+    ) else {
+        return 1;
+    };
+    let dpi = (*d).dpi;
+    let row_height = rect.bottom - rect.top;
+    let scroll_x = GetScrollPos(item.hwndItem, SB_HORZ);
+    let layout = ring_row_layout(dpi, row_height, scroll_x);
+    let swatch = RECT {
+        left: rect.left + layout.swatch.left,
+        top: rect.top + layout.swatch.top,
+        right: rect.left + layout.swatch.right,
+        bottom: rect.top + layout.swatch.bottom,
+    };
+    let swatch_brush = CreateSolidBrush(colorref_from_rgb(color));
+    if !swatch_brush.is_null() {
+        FillRect(hdc, &swatch, swatch_brush);
+        DeleteObject(swatch_brush as HGDIOBJ);
+    }
+    let frame_brush = CreateSolidBrush(GetSysColor(if selected {
+        COLOR_HIGHLIGHTTEXT
+    } else {
+        COLOR_WINDOWTEXT
+    }));
+    if !frame_brush.is_null() {
+        FrameRect(hdc, &swatch, frame_brush);
+        DeleteObject(frame_brush as HGDIOBJ);
+    }
+    let mut check_rect = RECT {
+        left: rect.left + layout.check.left,
+        top: rect.top + layout.check.top,
+        right: rect.left + layout.check.right,
+        bottom: rect.top + layout.check.bottom,
+    };
+    let mut flags: u32 = DFCS_BUTTONCHECK;
+    if visible {
+        flags |= DFCS_CHECKED;
+    }
+    if disabled {
+        flags |= DFCS_INACTIVE;
+    }
+    DrawFrameControl(hdc, &mut check_rect, DFC_BUTTON, flags);
+    let mut text_rect = RECT {
+        left: rect.left + layout.text_left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    };
+    SetBkMode(hdc, BK_TRANSPARENT);
+    SetTextColor(
+        hdc,
+        GetSysColor(if selected {
+            COLOR_HIGHLIGHTTEXT
+        } else if disabled {
+            COLOR_GRAYTEXT
+        } else {
+            COLOR_WINDOWTEXT
+        }),
+    );
+    let text_w = wide(&text);
+    DrawTextW(
+        hdc,
+        text_w.as_ptr(),
+        -1,
+        &mut text_rect,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
+    1
+}
+
+/// The listbox index whose checkbox is under this WM_LBUTTONDOWN lparam, or
+/// None (text, swatch, empty area, stale index). Uses LB_ITEMFROMPOINT and
+/// LB_GETITEMRECT of the concrete listbox, never the keyboard selection.
+unsafe fn ring_checkbox_index_at(dialog: *mut Dialog, list: HWND, lparam: LPARAM) -> Option<usize> {
+    let packed = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam) as u32;
+    if (packed >> 16) != 0 {
+        return None;
+    }
+    let index = (packed & 0xffff) as usize;
+    let mut rect: RECT = zeroed();
+    if SendMessageW(list, LB_GETITEMRECT, index, &mut rect as *mut RECT as LPARAM) == 0 {
+        return None;
+    }
+    let x = (lparam & 0xffff) as u16 as i16 as i32;
+    let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
+    if x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom {
+        return None;
+    }
+    let row_height = rect.bottom - rect.top;
+    let scroll_x = GetScrollPos(list, SB_HORZ);
+    if ring_row_hit_test((*dialog).dpi, row_height, scroll_x, x - rect.left, y - rect.top)
+        != RingRowHit::Checkbox
+    {
+        return None;
+    }
+    Some(index)
+}
+
+/// Subclass of the owner-drawn unified list. Everything is forwarded to the
+/// original LISTBOX procedure; only a left click on a checkbox and Space on the
+/// selected row additionally toggle that row's draft visibility.
+unsafe extern "system" fn ring_list_subclass_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let parent = GetParent(hwnd);
+    let dialog = if parent.is_null() { null_mut() } else { dialog_ptr(parent) };
+    if dialog.is_null() {
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    let old = (*dialog).list_proc;
+    if old == 0 || old == -1 {
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    let previous: WNDPROC = std::mem::transmute(old);
+    match message {
+        WM_LBUTTONDOWN => {
+            let hit = ring_checkbox_index_at(dialog, hwnd, lparam);
+            let result = CallWindowProcW(previous, hwnd, message, wparam, lparam);
+            if let Some(index) = hit {
+                if IsWindow(parent) != 0 {
+                    toggle_visibility_at_row(parent, index);
+                }
+            }
+            result
+        }
+        WM_KEYDOWN if wparam == VK_SPACE as usize => {
+            let result = CallWindowProcW(previous, hwnd, message, wparam, lparam);
+            let index = SendMessageW(hwnd, LB_GETCURSEL, 0, 0) as isize;
+            if index >= 0 && IsWindow(parent) != 0 {
+                toggle_visibility_at_row(parent, index as usize);
+            }
+            result
+        }
+        _ => CallWindowProcW(previous, hwnd, message, wparam, lparam),
+    }
 }
 
 unsafe extern "system" fn dialog_wnd_proc(
@@ -1358,6 +2610,21 @@ unsafe extern "system" fn dialog_wnd_proc(
             on_get_minmaxinfo(hwnd, lparam);
             0
         }
+        WM_DRAWITEM => draw_ring_item(hwnd, lparam),
+        WM_MEASUREITEM => {
+            let d = dialog_ptr(hwnd);
+            let item = lparam as *mut MEASUREITEMSTRUCT;
+            if !d.is_null()
+                && !item.is_null()
+                && (*item).CtlType == ODT_LISTBOX
+                && (*item).CtlID == ID_LIST as u32
+            {
+                (*item).itemHeight = ring_row_height((*d).dpi) as u32;
+                1
+            } else {
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+        }
         WM_COMMAND => {
             on_command(hwnd, wparam, lparam);
             0
@@ -1391,20 +2658,38 @@ unsafe extern "system" fn dialog_wnd_proc(
 
 // START_CONTRACT: show
 //   PURPOSE: Run the native modal ring dialog over the draft; preview every accepted edit, roll back failures, commit only on Apply.
-//   INPUTS: { owner: HWND - clock window that owns and is disabled by the dialog; initial: ScheduleList - editable draft; warnings: Vec<String> - per-index calendar warnings, empty string when clean }
+//   INPUTS: { owner: HWND - clock window that owns and is disabled by the dialog; initial: ScheduleList - editable draft; warnings: Vec<String> - per-index calendar warnings, empty string when clean; calendar_view: Option<Arc<CalendarView>> - the current immutable view whose calendar rings join the list (None keeps the old local-only window) }
 //   OUTPUTS: { Result<(), String> - Ok for Apply success, Cancel, Esc or the close box; Err only when the dialog cannot be created or the message loop fails }
-//   SIDE_EFFECTS: calls super::preview_rings(owner, draft) after each edit and super::commit_rings(owner, draft) on Apply; disables the owner while open; never saves on Cancel.
+//   SIDE_EFFECTS: calls super::preview_rings_with_appearance(owner, draft, calendar) after each edit, saves the local list and queues the calendar appearance update only on Apply; disables the owner while open; never saves on Cancel.
 // END_CONTRACT: show
 pub(super) fn show(
     owner: HWND,
     initial: ScheduleList,
     warnings: Vec<String>,
+    calendar_view: Option<Arc<CalendarView>>,
+    ring_order: Vec<String>,
 ) -> Result<(), String> {
     // START_BLOCK_DIALOG_SETUP
     if let Err(error) = initial.validate() {
         return Err(format!("Некорректный черновик списка расписаний: {error}"));
     }
     let warnings = normalize_warnings(warnings, initial.len());
+    // The calendar draft is always a fresh from_view of the current immutable
+    // view: every collection gets a row with its saved style and visibility.
+    // Without a view (or without any calendar) the window keeps its old shape.
+    let (calendar, calendar_labels) = match calendar_view.as_deref() {
+        Some(view) => {
+            let draft = CalendarAppearanceDraft::from_view(view);
+            let labels = calendar_row_labels(view);
+            if !labels.is_empty() && labels.len() == calendar_row_count(Some(&draft)) {
+                (Some(draft), labels)
+            } else {
+                (None, Vec::new())
+            }
+        }
+        None => (None, Vec::new()),
+    };
+    let order = normalize_ring_order(&initial, calendar.as_ref(), &ring_order);
     let hinstance = unsafe { GetModuleHandleW(null()) };
     if hinstance.is_null() {
         return Err(format!(
@@ -1463,9 +2748,13 @@ pub(super) fn show(
         draft: initial,
         warnings,
         week_monday,
+        calendar,
+        calendar_labels,
+        order,
         selected: None,
         dpi,
         font: null_mut(),
+        list_proc: 0,
         custom_colors: [0; 16],
         busy: false,
         done: false,
@@ -1786,10 +3075,14 @@ mod tests {
     fn thickness_and_color_are_validated_and_range_limited() {
         let list = list_of(&["A"]);
         assert!(apply_edit(&list, Some(0), &Edit::SetThickness(0)).is_none());
-        assert!(apply_edit(&list, Some(0), &Edit::SetThickness(9)).is_none());
+        assert!(apply_edit(&list, Some(0), &Edit::SetThickness(17)).is_none());
         assert_eq!(thickness_from_combo_index(0), Some(1));
-        assert_eq!(thickness_from_combo_index(7), Some(8));
-        assert_eq!(thickness_from_combo_index(8), None);
+        assert_eq!(thickness_from_combo_index(15), Some(16));
+        assert_eq!(thickness_from_combo_index(16), None);
+        assert_eq!(
+            apply_edit(&list, Some(0), &Edit::SetThickness(16)).unwrap().list.rings[0].thickness,
+            16
+        );
         let thick = apply_edit(&list, Some(0), &Edit::SetThickness(8)).unwrap();
         assert_eq!(thick.list.rings[0].thickness, 8);
         assert!(apply_edit(&list, Some(0), &Edit::SetColor("red".into())).is_none());
@@ -1924,7 +3217,7 @@ mod tests {
     fn show_rejects_an_invalid_draft_before_touching_the_desktop() {
         let mut list = list_of(&["A"]);
         list.rings[0].thickness = 0;
-        let error = show(null_mut(), list, vec![String::new()]).unwrap_err();
+        let error = show(null_mut(), list, vec![String::new()], None, Vec::new()).unwrap_err();
         assert!(error.contains("Некорректный черновик"), "{error}");
     }
 
@@ -1977,9 +3270,13 @@ mod tests {
                 draft: ScheduleList::new(),
                 warnings: Vec::new(),
                 week_monday: None,
+                calendar: None,
+                calendar_labels: Vec::new(),
+                order: Vec::new(),
                 selected: None,
                 dpi: 96,
                 font,
+                list_proc: 0,
                 custom_colors: [0; 16],
                 busy: false,
                 done: false,
@@ -2028,5 +3325,355 @@ mod tests {
             DeleteObject(font);
             drop(Box::from_raw(dialog));
         }
+    }
+
+    // ---- C-CALENDAR-RING-EDITOR: mixed local + calendar rows ---------------
+
+    fn calendar_test_view() -> CalendarView {
+        use crate::calendar_sync::appearance::CalendarAppearance;
+        use crate::calendar_sync::coordinator::{
+            CollectionStatus, CollectionView, GoogleAccountView, GoogleCalendarView, ProfileView,
+        };
+        use crate::calendar_sync::google_store::GoogleAuthState;
+        use crate::calendar_sync::identity::{
+            GoogleAccountKey, GoogleCalendarId, GoogleSub, SessionGeneration,
+        };
+        use crate::calendar_sync::ProfileKey;
+
+        let href = |path: &str| {
+            url::Url::parse(&format!(
+                "https://caldav.yandex.ru/calendars/alice%40example.test/{path}/"
+            ))
+            .unwrap()
+        };
+        let collection = |path: &str, name: Option<&str>, visible: bool| CollectionView {
+            href: href(path),
+            display_name: name.map(str::to_owned),
+            selected: true,
+            visible,
+            forbidden: false,
+            status: CollectionStatus::Ready,
+            last_attempt_at: None,
+            last_success_at: None,
+            last_success_age: None,
+            error: None,
+            next_attempt_at: None,
+            snapshot: None,
+        };
+        let google = |id: &str, name: &str, visible: bool| GoogleCalendarView {
+            calendar_id: GoogleCalendarId::new(id).unwrap(),
+            display_name: Some(name.to_owned()),
+            primary: false,
+            selected: true,
+            visible,
+            week: None,
+            instances: Arc::from(Vec::new()),
+            status: CollectionStatus::Ready,
+            last_attempt_at: None,
+            last_success_at: None,
+            last_success_age: None,
+            error: None,
+            next_attempt_at: None,
+        };
+        CalendarView {
+            version: 5,
+            sampled_at: std::time::UNIX_EPOCH,
+            zone: None,
+            appearance: CalendarAppearance::default(),
+            styles: Vec::new(),
+            appearance_receipt: None,
+            profiles: vec![ProfileView {
+                key: ProfileKey::yandex("alice@example.test"),
+                profile: None,
+                principal: Some(
+                    url::Url::parse(
+                        "https://caldav.yandex.ru/principals/alice%40example.test/",
+                    )
+                    .unwrap(),
+                ),
+                paused: false,
+                interval_minutes: 5,
+                deleting: false,
+                authorized: true,
+                recovering: false,
+                in_flight: false,
+                next_refresh_at: None,
+                retry_after_until: None,
+                last_attempt_at: None,
+                last_error: None,
+                storage_error: None,
+                collections: vec![
+                    collection("main", Some("Рабочий\nкалендарь\0x"), true),
+                    collection("personal", Some("Личный"), false),
+                ],
+            }],
+            google_accounts: vec![GoogleAccountView {
+                account: GoogleAccountKey::new(GoogleSub::new("secret-sub-value").unwrap()),
+                session: SessionGeneration::new(2),
+                calendars: vec![
+                    google("secret-calendar-id-1", "Семья", true),
+                    google("secret-calendar-id-2", "Отпуск", false),
+                ],
+                auth_state: GoogleAuthState::Active,
+                paused: false,
+                interval_minutes: 5,
+                deleting: false,
+                in_flight: false,
+                last_attempt_at: None,
+                last_full_success: None,
+                last_full_success_age: None,
+                next_refresh_at: None,
+                retry_after_until: None,
+                error: None,
+                storage_error: None,
+            }],
+            notice: None,
+        }
+    }
+
+    #[test]
+    fn calendar_rows_follow_locals_yandex_then_google_and_keep_labels_safe() {
+        let view = calendar_test_view();
+        let labels = calendar_row_labels(&view);
+        assert_eq!(labels.len(), 4);
+        assert_eq!(labels[0].provider, "Яндекс");
+        assert_eq!(labels[0].name, "Рабочий календарь x");
+        assert_eq!(labels[0].owner, "alice@example.test");
+        assert_eq!(labels[1].provider, "Яндекс");
+        assert_eq!(labels[1].name, "Личный");
+        assert_eq!(labels[2].provider, "Google");
+        assert_eq!(labels[2].name, "Семья");
+        assert_eq!(labels[2].owner, "Google-аккаунт №1");
+        assert_eq!(labels[3].name, "Отпуск");
+        let all = labels
+            .iter()
+            .map(|row| format!("{} {} {}", row.provider, row.name, row.owner))
+            .collect::<String>();
+        for secret in [
+            "secret-sub-value",
+            "secret-calendar-id",
+            "%40",
+            "caldav.yandex.ru",
+        ] {
+            assert!(!all.contains(secret), "{secret} leaked: {all}");
+        }
+        assert!(labels
+            .iter()
+            .all(|row| !row.name.chars().any(|c| c.is_control())));
+        // Number/position: after the local rows come all Yandex rows, then the
+        // Google rows of the same from_view draft (same order as from_view).
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        assert_eq!(draft.collections.len(), 2);
+        assert_eq!(draft.google_collections.len(), 2);
+        // from_view copies visibility as-is: hidden rows stay hidden (they are
+        // marked "скрыт" and the shared preview does not draw them).
+        assert!(draft.collections[0].visible && !draft.collections[1].visible);
+        assert!(draft.google_collections[0].visible && !draft.google_collections[1].visible);
+        let ordered_list = list_of(&["A", "B"]);
+        let rows = ordered_rows(&ordered_list, Some(&draft), &[]);
+        assert_eq!(rows.get(0), Some(&RingSelection::Local(0)));
+        assert_eq!(rows.get(1), Some(&RingSelection::Local(1)));
+        assert_eq!(rows.get(2), Some(&RingSelection::Yandex(0)));
+        assert_eq!(rows.get(3), Some(&RingSelection::Yandex(1)));
+        assert_eq!(rows.get(4), Some(&RingSelection::Google(0)));
+        assert_eq!(rows.get(5), Some(&RingSelection::Google(1)));
+        assert_eq!(rows.get(6), None);
+        assert_eq!(ordered_rows(&ordered_list, None, &[]).get(2), None);
+        assert_eq!(calendar_row_count(Some(&draft)), 4);
+        assert_eq!(calendar_row_count(None), 0);
+
+        let text = calendar_item_text(
+            3,
+            &labels[0],
+            true,
+            CalendarStyle::new([0x0a, 0x0b, 0x0c], 7),
+        );
+        assert!(
+            text.starts_with(
+                "3. Яндекс · Рабочий календарь x — alice@example.test  —  толщина 7 · #0a0b0c"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains('\0'));
+        assert!(!text.contains('\n'));
+        let hidden = calendar_item_text(4, &labels[1], false, CalendarStyle::new([1, 2, 3], 1));
+        assert!(hidden.contains("скрыт"), "{hidden}");
+        assert!(hidden.contains("толщина 1"), "{hidden}");
+        // The saved view is untouched: creating labels/rows changes nothing.
+        assert_eq!(view.appearance, crate::calendar_sync::appearance::CalendarAppearance::default());
+        assert!(view.profiles[0].collections[0].visible);
+    }
+
+
+    #[test]
+    fn calendar_edit_targets_only_the_calendar_draft_and_validates_thickness() {
+        let view = calendar_test_view();
+        let draft = CalendarAppearanceDraft::from_view(&view);
+        let list = list_of(&["A", "B"]);
+        // A local selection is refused by a calendar edit; a local edit changes
+        // only the local list and leaves the calendar draft untouched.
+        assert!(apply_calendar_edit(&draft, RingSelection::Local(0), &Edit::SetThickness(8)).is_none());
+        let local = apply_edit(&list, Some(0), &Edit::SetColor("#010203".into())).unwrap();
+        assert_eq!(local.list.rings[0].color, "#010203");
+        assert_eq!(draft, CalendarAppearanceDraft::from_view(&view));
+        // Yandex row: colour and thickness change that draft row only.
+        let recolored = apply_calendar_edit(
+            &draft,
+            RingSelection::Yandex(0),
+            &Edit::SetColor("#a0b1c2".into()),
+        )
+        .unwrap();
+        assert_eq!(recolored.collections[0].style.color, [0xa0, 0xb1, 0xc2]);
+        assert_eq!(
+            recolored.collections[0].style.thickness,
+            draft.collections[0].style.thickness
+        );
+        assert_eq!(recolored.collections[1], draft.collections[1]);
+        assert_eq!(recolored.google_collections, draft.google_collections);
+        assert_eq!(
+            draft.collections[0].style,
+            view.style_for(&view.profiles[0], &view.profiles[0].collections[0])
+        );
+        // Google row thickness: all 1..=16 accepted exactly, never clamped.
+        for thickness in 1..=16u8 {
+            let next = apply_calendar_edit(
+                &draft,
+                RingSelection::Google(1),
+                &Edit::SetThickness(thickness),
+            )
+            .unwrap();
+            assert_eq!(next.google_collections[1].style.thickness, thickness);
+        }
+        assert!(apply_calendar_edit(&draft, RingSelection::Google(0), &Edit::SetThickness(0)).is_none());
+        assert!(apply_calendar_edit(&draft, RingSelection::Google(0), &Edit::SetThickness(17)).is_none());
+        assert!(apply_calendar_edit(&draft, RingSelection::Yandex(0), &Edit::SetThickness(0)).is_none());
+        assert!(apply_calendar_edit(&draft, RingSelection::Yandex(0), &Edit::SetThickness(17)).is_none());
+        assert_eq!(
+            apply_calendar_edit(&draft, RingSelection::Yandex(0), &Edit::SetThickness(16)).unwrap().collections[0].style.thickness,
+            16
+        );
+        // Visibility is now a draft edit too (checkbox / old toggle button):
+        // it changes ONLY visible, never the style or the subscription.
+        for selection in [RingSelection::Yandex(0), RingSelection::Google(0)] {
+            let visible = match selection {
+                RingSelection::Yandex(i) => draft.collections[i].visible,
+                RingSelection::Google(i) => draft.google_collections[i].visible,
+                RingSelection::Local(_) => unreachable!(),
+            };
+            let toggled = apply_calendar_edit(&draft, selection, &Edit::ToggleVisible).unwrap();
+            let new_visible = match selection {
+                RingSelection::Yandex(i) => toggled.collections[i].visible,
+                RingSelection::Google(i) => toggled.google_collections[i].visible,
+                RingSelection::Local(_) => unreachable!(),
+            };
+            assert_eq!(new_visible, !visible);
+            assert_eq!(toggled.appearance, draft.appearance);
+            assert_eq!(toggled.collections[0].style, draft.collections[0].style);
+            match selection {
+                RingSelection::Yandex(_) => assert_eq!(toggled.google_collections, draft.google_collections),
+                RingSelection::Google(_) => assert_eq!(toggled.collections, draft.collections),
+                RingSelection::Local(_) => unreachable!(),
+            }
+        }
+        // Shared gap / weekdays edits go through the same draft edit.
+        let gap = apply_calendar_edit(&draft, RingSelection::Local(0), &Edit::SetGap(8)).unwrap();
+        assert_eq!(gap.appearance.gap, 8);
+        assert!(apply_calendar_edit(&draft, RingSelection::Local(0), &Edit::SetGap(9)).is_none());
+        let days = apply_calendar_edit(
+            &draft,
+            RingSelection::Local(0),
+            &Edit::SetWeekdays(WeekdaysPlacement::Outside),
+        )
+        .unwrap();
+        assert_eq!(days.appearance.weekdays, WeekdaysPlacement::Outside);
+        // Only colour, thickness and visibility apply to a calendar row.
+        let inapplicable = [
+            Edit::Remove,
+            Edit::MoveUp,
+            Edit::MoveDown,
+            Edit::SetCountdown(Some(0)),
+            Edit::Add(Schedule::deepseek()),
+        ];
+        for edit in &inapplicable {
+            assert!(
+                apply_calendar_edit(&draft, RingSelection::Yandex(0), edit).is_none(),
+                "{edit:?} must not apply to a calendar row"
+            );
+        }
+        assert!(apply_calendar_edit(
+            &draft,
+            RingSelection::Yandex(0),
+            &Edit::SetColor("not-a-color".into())
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn local_only_controls_are_disabled_for_a_calendar_row() {
+        let calendar_flags = local_controls_enabled(Some(RingSelection::Yandex(0)), 2);
+        assert_eq!(calendar_flags, LocalControlsEnabled::default());
+        assert_eq!(
+            local_controls_enabled(Some(RingSelection::Google(0)), 2),
+            LocalControlsEnabled::default()
+        );
+        let none = local_controls_enabled(None, 2);
+        assert!(none.add, "Add stays available when nothing is selected");
+        assert!(!none.replace && !none.delete && !none.toggle && !none.up && !none.down);
+        assert_eq!(
+            local_controls_enabled(Some(RingSelection::Local(2)), 2),
+            LocalControlsEnabled::default()
+        );
+        let first = local_controls_enabled(Some(RingSelection::Local(0)), 2);
+        assert!(first.add && first.replace && first.delete && first.toggle && !first.up && first.down);
+        let last = local_controls_enabled(Some(RingSelection::Local(1)), 2);
+        assert!(last.add && last.replace && last.delete && last.toggle && last.up && !last.down);
+        let only = local_controls_enabled(Some(RingSelection::Local(0)), 1);
+        assert!(!only.up && !only.down);
+    }
+
+    #[test]
+    fn calendar_colour_helpers_roundtrip_the_same_rgb_bytes() {
+        assert_eq!(colorref_from_rgb([0x11, 0x22, 0x33]), 0x0033_2211);
+        assert_eq!(rgb_from_colorref(0x0033_2211), [0x11, 0x22, 0x33]);
+        assert_eq!(rgb_from_hex("#112233"), Some([0x11, 0x22, 0x33]));
+        assert_eq!(rgb_from_hex("#AbCdEf"), Some([0xab, 0xcd, 0xef]));
+        assert_eq!(rgb_from_hex("red"), None);
+        assert_eq!(rgb_from_hex("#12345"), None);
+    }
+
+    #[test]
+    fn wait_for_calendar_receipt_returns_quit_when_wm_quit_arrives() {
+        // WM_QUIT is thread-queue state: put one in this test thread's queue,
+        // let the bounded wait consume + re-post it, and prove the outer modal
+        // loop still receives the same quit (GetMessage returns 0 for it).
+        unsafe {
+            PostQuitMessage(17);
+            let outcome = wait_for_calendar_receipt(null_mut(), u64::MAX);
+            assert!(
+                matches!(outcome, ReceiptWait::Quit),
+                "WM_QUIT must end the wait at once, not spin to the timeout"
+            );
+            let mut message: MSG = zeroed();
+            let got = GetMessageW(&mut message, null_mut(), 0, 0);
+            assert_eq!(got, 0, "GetMessage returns 0 for WM_QUIT");
+            assert_eq!(message.message, WM_QUIT);
+            assert_eq!(message.wParam as i32, 17);
+        }
+    }
+
+    #[test]
+    fn calendar_apply_error_never_claims_local_changes_were_rolled_back_or_unsaved() {
+        let error = "Ошибка записи";
+        let after_local_save = calendar_apply_error(true, error);
+        assert!(after_local_save.contains("Локальные расписания сохранены"), "{after_local_save}");
+        assert!(after_local_save.contains("не применено"), "{after_local_save}");
+        assert!(after_local_save.contains("не откатит"), "{after_local_save}");
+        assert!(!after_local_save.contains("не изменены"), "{after_local_save}");
+        let retry = calendar_apply_error(false, error);
+        assert!(retry.contains("Оформление календарей не применено"), "{retry}");
+        assert!(!retry.contains("не изменены"), "{retry}");
+        assert!(retry.contains("Отмена"), "{retry}");
+        assert!(retry.contains("не откатит"), "{retry}");
+        assert!(retry.contains("сейчас или ранее"), "{retry}");
     }
 }

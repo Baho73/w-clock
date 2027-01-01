@@ -25,6 +25,12 @@ url = "2.5"
 # Same locked pair the calendar library uses for real UTC week boundaries.
 chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 chrono-tz = "0.10.4"
+# The same locked HTTPS stack as the calendar crate: OS-verified rustls with
+# the ring provider, no redirects, bounded responses and fixed Google origins.
+base64 = "0.22"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
 # Layered window, per-monitor DPI, GDI/DIBSection, power resume, local time,
@@ -44,6 +50,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Controls_Dialogs",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

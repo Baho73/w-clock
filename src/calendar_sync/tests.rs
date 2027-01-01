@@ -1432,6 +1432,7 @@ fn appearance_change(
             visible,
             style: CalendarStyle::new(color, thickness),
         }],
+        google_collections: Vec::new(),
     }
 }
 
@@ -1697,7 +1698,7 @@ fn a_malformed_persisted_style_is_an_explicit_error_without_a_rewrite() {
     drop(vault);
     let text = String::from_utf8(read_protected(&path)).unwrap();
     let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
-    value["styles"][0]["thickness"] = serde_json::json!(9);
+    value["styles"][0]["thickness"] = serde_json::json!(17);
     write_protected(&path, &serde_json::to_vec(&value).unwrap());
     let before = fs::read(&path).unwrap();
     match CalendarVault::open(&path, transport()) {

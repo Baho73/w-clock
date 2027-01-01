@@ -95,6 +95,7 @@ struct Inner {
     /// Zone request already queued but not yet reflected by the coordinator view.
     zone_requested: Option<Option<CalendarZone>>,
     tick_retry: bool,
+    wake_retry: bool,
 }
 
 struct Shared {
@@ -117,6 +118,7 @@ impl Shared {
                 zone_retry: None,
                 zone_requested: None,
                 tick_retry: false,
+                wake_retry: false,
             }),
             post,
         }
@@ -392,20 +394,42 @@ impl CalendarWindow {
         }
     }
 
+    /// Resume after sleep or a system time/setting change: an outstanding
+    /// calendar or token-refresh answer becomes stale and due accounts are
+    /// scheduled at once. Non-blocking; a full mailbox is retried by the
+    /// watchdog through the same retry slot as `tick`.
+    pub fn wake(&self) {
+        let Some(coordinator) = self.coordinator() else {
+            return;
+        };
+        match coordinator.wake() {
+            Ok(()) => self.shared.lock().wake_retry = false,
+            Err(CommandRejected::Full) => self.shared.lock().wake_retry = true,
+            Err(CommandRejected::Stopped) => {}
+        }
+    }
+
     /// Drain the small retry slots after a bounded-queue refusal. Called from
     /// the watchdog timer on the UI thread; it only tries non-blocking sends.
     pub fn retry_pending(&self) {
         let Some(coordinator) = self.coordinator() else {
             return;
         };
-        let (tick_retry, zone_retry) = {
+        let (tick_retry, wake_retry, zone_retry) = {
             let mut inner = self.shared.lock();
-            (inner.tick_retry, inner.zone_retry.take())
+            (inner.tick_retry, inner.wake_retry, inner.zone_retry.take())
         };
         if tick_retry {
             match coordinator.tick() {
                 Ok(()) => self.shared.lock().tick_retry = false,
                 Err(CommandRejected::Full) => self.shared.lock().tick_retry = true,
+                Err(CommandRejected::Stopped) => {}
+            }
+        }
+        if wake_retry {
+            match coordinator.wake() {
+                Ok(()) => self.shared.lock().wake_retry = false,
+                Err(CommandRejected::Full) => self.shared.lock().wake_retry = true,
                 Err(CommandRejected::Stopped) => {}
             }
         }
@@ -464,6 +488,15 @@ fn start_worker(
     transport: Option<Arc<dyn Transport>>,
     clock: Arc<dyn CalendarClock>,
 ) {
+    // The production path (no injected Yandex transport) also gets the real
+    // Google adapter. It is lazy: no client file is read and no socket or
+    // browser is opened here; only a later Google command/refresh does that.
+    let production = transport.is_none();
+    let google: Option<Arc<dyn super::coordinator::GoogleSync>> = if production {
+        Some(Arc::new(crate::google::GoogleAdapter::lazy()))
+    } else {
+        None
+    };
     let transport: Arc<dyn Transport> = match transport {
         Some(transport) => transport,
         None => match HttpsTransport::new(Limits::default()) {
@@ -494,6 +527,7 @@ fn start_worker(
         CoordinatorConfig {
             clock,
             notify: Some(notify),
+            google,
         },
     ));
     let version = coordinator.version();
@@ -1013,5 +1047,42 @@ mod tests {
         assert_eq!(w.startup_error().as_deref(), Some("тест: хранилище недоступно"));
         assert!(!w.is_ready());
         assert!(w.view().is_none());
+    }
+
+    #[test]
+    fn a_full_mailbox_remembers_a_refused_wake_and_the_watchdog_retries_it() {
+        let dir = TestDir::new("wake-mailbox-full");
+        let gate = Gate::new();
+        let clock = Arc::new(FirstClock {
+            gate: gate.clone(),
+            entered: AtomicUsize::new(0),
+            armed: AtomicBool::new(false),
+        });
+        let w = CalendarWindow::spawn_with_transport(
+            dir.vault_path(),
+            Arc::new(NoopTransport),
+            clock.clone(),
+        );
+        wait_until(|| w.is_ready(), "coordinator ready");
+        clock.armed.store(true, Ordering::SeqCst);
+        w.tick();
+        wait_until(|| clock.entered.load(Ordering::SeqCst) > 0, "owner blocked in clock");
+        for _ in 0..(super::super::coordinator::EVENT_QUEUE_CAPACITY + 8) {
+            w.tick();
+        }
+        w.wake();
+        assert!(w.shared.lock().wake_retry, "a refused wake was not remembered");
+        gate.release();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            w.retry_pending();
+            if !w.shared.lock().wake_retry {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the refused wake was never retried");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!w.shared.lock().wake_retry);
+        w.close();
     }
 }

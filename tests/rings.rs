@@ -714,8 +714,8 @@ fn overflowing_rings_grow_symmetrically_and_keep_the_pointer_gap() {
 
 
 #[test]
-fn thicknesses_one_to_eight_scale_and_never_drop_below_one_physical_pixel() {
-    for thickness in 1..=8u8 {
+fn thicknesses_one_to_sixteen_scale_and_never_drop_below_one_physical_pixel() {
+    for thickness in 1..=16u8 {
         let overlay = with_rings(vec![layer([30, 100, 150], thickness, &[(0, WEEK)])]);
         for (diameter, dpi) in [
             (640.0_f32, LOGICAL_DPI),
@@ -753,6 +753,29 @@ fn thicknesses_one_to_eight_scale_and_never_drop_below_one_physical_pixel() {
             assert!(ring.outer_radius >= ring.centerline_radius - EPS);
         }
     }
+}
+
+#[test]
+fn thickness_sixteen_is_a_real_valid_band_and_a_stack_of_them_still_frames_cleanly() {
+    let one = with_rings(vec![layer(PALETTE[0], 16, &[(0, WEEK)])]);
+    let frame = renderer(96).render_with_rings(&snap(), 640.0, &one).unwrap();
+    let ring = &frame.layout.rings[0];
+    assert!((ring.thickness - 16.0).abs() < EPS);
+    assert!((ring.centerline_radius - 276.0).abs() < EPS, "268 + thickness/2");
+    assert!((frame.outer_diameter_logical_px - (640.0 + 32.0)).abs() < EPS);
+    check_layout_clean(&frame, "single 16-wide band");
+
+    let many = with_rings(
+        (0..6)
+            .map(|index| layer(PALETTE[index % PALETTE.len()], 16, &[(0, WEEK)]))
+            .collect(),
+    );
+    let frame = renderer(96).render_with_rings(&snap(), 640.0, &many).unwrap();
+    assert_eq!(frame.layout.rings.len(), 6);
+    assert!(frame.layout.rings.iter().all(|ring| (ring.thickness - 16.0).abs() < EPS));
+    // default gap 2: 6 * 16 + 5 * 2 = 106 design units per side.
+    assert!((frame.outer_diameter_logical_px - (640.0 + 2.0 * 106.0)).abs() < EPS);
+    check_layout_clean(&frame, "six 16-wide bands");
 }
 
 #[test]
@@ -872,7 +895,7 @@ fn invalid_rings_are_reported_and_leave_the_overlay_untouched() {
     let good = layer(PALETTE[0], 4, &[(0, 400)]);
     let bad_cases = [
         layer(PALETTE[1], 0, &[(0, 400)]),
-        layer(PALETTE[1], 9, &[(0, 400)]),
+        layer(PALETTE[1], 17, &[(0, 400)]),
         layer(PALETTE[1], 4, &[(10, 10)]),
         layer(PALETTE[1], 4, &[(20, 10)]),
         layer(PALETTE[1], 4, &[(0, 10081)]),

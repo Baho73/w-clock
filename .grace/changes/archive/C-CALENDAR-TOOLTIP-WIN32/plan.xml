@@ -1,0 +1,19 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-CALENDAR-TOOLTIP-WIN32>
+    <IntentSummary>Однострочный Win32-багфикс: cbSize = TTTOOLINFOW_V2_SIZE (убрать lpReserved), плюс реальный регрессионный тест создания/активации tooltip. Реализацию и тесты делегировать Flash, ведущий проверяет и собирает.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>src/main.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-WINDOW</Value></MustExist><MustVerify><Module>M-WINDOW</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /></GraphAnchors><VerificationAnchors><V-M-WINDOW /></VerificationAnchors><GraphDocuments><GD-MAIN /></GraphDocuments><VerificationDocuments><VD-MAIN /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><Glob>src/main.rs</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Исправить cbSize TOOLINFO на V2 и закрепить реальным Win32-тестом</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>В calendar_tooltip_info заменить cbSize=size_of::&lt;TTTOOLINFOW&gt;() на V2-размер без lpReserved (size_of::&lt;TTTOOLINFOW&gt;() - size_of::&lt;*mut c_void&gt;() =64 x64); комментарий объясняет, что полный sizeof ломает TTM_ADDTOOLW. Проверить, что все TTM_ADDTOOLW/TTM_UPDATETIPTEXTW/TTM_TRACKACTIVATE используют этот info. Добавить #[test] в main.rs: реально создаёт скрытое окно, InitCommonControlsEx, вызывает боевой calendar_tooltip_create с main-подобным HWND; asserts Ok/tip non-null; устанавливает текст и TTM_TRACKPOSITION/TTM_TRACKACTIVATE, проверяет IsWindowVisible!=0; деактивирует и DestroyWindow. Тест должен быть безопасен в параллельном cargo test и чистить окна. Убедиться, что при откате cbSize к sizeof тест падает (мысленно/кратковременно). Прогнать полные тесты root и calendar, cargo check --all-targets, git diff --check; вернуть числа.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked calendar_tooltip</Command></Verification>
+      </T-001>
+    </ImplementationPlan>
+  </C-CALENDAR-TOOLTIP-WIN32>
+</GraceChangePlan>

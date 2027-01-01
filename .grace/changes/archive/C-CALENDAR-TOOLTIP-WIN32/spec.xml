@@ -1,0 +1,18 @@
+<GraceChangeSpec graceVersion="4.0" status="applied">
+  <C-CALENDAR-TOOLTIP-WIN32>
+    <Summary>Починить реальное нативное окно подсказки колец: передавать ComCtl32 размер TTTOOLINFOW_V2_SIZE без хвостового lpReserved, чтобы Unicode TTM_ADDTOOLW не отказывал. После этого работают уже реализованные наведение и закрепление по щелчку.</Summary>
+    <Problem>Воспроизведено на живом Windows: calendar_tooltip_info задаёт cbSize=size_of::&lt;TTTOOLINFOW&gt;()=72 (x64), включая lpReserved. TTM_ADDTOOLW с этим размером возвращает 0, поэтому calendar_tooltip_create всегда Err, tooltip-окно не создаётся и пользователь не видит подсказку ни при наведении, ни по щелчку. Чистая логика покрыта тестами, но реальный Win32-вызов не проверялся. В диагностическом тесте после установки V2-размера TTM_ADDTOOLW=1, TTM_TRACKACTIVATE=1, окно становится видимым (100,100,190,119).</Problem>
+    <Goals><Goal>Исправить размер TOOLINFO на TTTOOLINFOW_V2_SIZE и добавить реальный Win32-регрессионный тест, доказывающий, что нативный Unicode tooltip создаётся и активируется.</Goal><Goal>Сохранить весь существующий путь наведения/щелчка/закрепления без изменения контрактов.</Goal></Goals>
+    <Constraints><Constraint>Менять только main.rs (и его #[cfg(test)]-тесты): размер/документация calendar_tooltip_info и тест реального окна. Не менять логику hit-test, projection, формат или семантику событий. Временные диагностические вставки не оставлять в чистовом коде.</Constraint></Constraints>
+    <NonGoals><NonGoal>Не переписывать подсказку на другой UI-контрол, не менять её текст/дизайн/поведение закрепления; не менять прочую Win32-обвязку и не добавлять зависимостей.</NonGoal></NonGoals>
+    <AcceptanceCriteria>
+      <Criterion>calendar_tooltip_info выставляет cbSize, равный размеру TTTOOLINFOW без хвостового указателя lpReserved (TTTOOLINFOW_V2_SIZE: 64 на x64; то же соглашение на других разрядностях), с понятным комментарием/константой почему нельзя size_of целиком.</Criterion>
+      <Criterion>Реальный Win32-регрессионный тест создаёт окно и нативный tooltip через боевой calendar_tooltip_create, проверяет успешное TTM_ADDTOOLW и что tracking-подсказка после текста/TTM_TRACKACTIVATE становится IsWindowVisible!=0; корректно деактивирует и уничтожает окна. Тест ловит откат к cbSize=72 и проходит в обычном cargo test.</Criterion>
+      <Criterion>После фикса очищенный от временной диагностики main.rs компилируется без warning; все прежние тесты проходят. Верификация отдельной сборкой и ручным наведением: живой процесс нужно перезапустить на новой сборке.</Criterion>
+      <Criterion>Помимо размера, не менять поведение существующих pure-функций tooltip; TTM_ADDTOOLW снова принимает TOOLINFO (Unicode).</Criterion>
+    </AcceptanceCriteria>
+    <AffectedAreas><M-WINDOW /></AffectedAreas>
+    <VerificationIntent><ExpectedCommand>cargo test --manifest-path Cargo.toml --locked</ExpectedCommand><ExpectedEvidence>Новый Win32-тест проходит и проверяет реальное Unicode tracking tooltip; все существующие 581 тест root и 131 calendar остаются зелёными; final GRACE PASS, release fix189, проверка ручным наведением после перезапуска.</ExpectedEvidence></VerificationIntent>
+    <Assumptions><Assumption>Пользователь запускает fix188; подсказка не появляется из-за Win32-размера структуры, а не из-за отсутствия активных событий. После закрытия старого процесса и запуска fix189 уже реализованные hover/click заработают.</Assumption></Assumptions>
+  </C-CALENDAR-TOOLTIP-WIN32>
+</GraceChangeSpec>

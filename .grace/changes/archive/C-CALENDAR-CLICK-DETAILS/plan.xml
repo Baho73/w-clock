@@ -1,0 +1,31 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-CALENDAR-CLICK-DETAILS>
+    <IntentSummary>Закрепить существующую нативную подсказку события по щелчку на цветном сегменте календарного кольца. Использовать текущий PublishedView и hit-test, не менять геометрию и источник данных; hover и перетаскивание с пустого места сохранить. Один Flash, затем ревью и отдельная сборка ведущим.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>M-CALENDAR-SYNC</Value><Value>src/main.rs</Value><Value>src/calendar_sync/tooltip.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-WINDOW</Value></MustExist>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify><MustVerify><Module>M-PAPER</Module></MustVerify><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --release --locked</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /></GraphAnchors><VerificationAnchors><V-M-WINDOW /></VerificationAnchors><GraphDocuments><GD-MAIN /></GraphDocuments><VerificationDocuments><VD-MAIN /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><File>src/main.rs</File><Glob>tests/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Закреплённая подсказка по щелчку на событии</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>В main.rs добавить в ShellState закрепление календарной подсказки и обработку WM_LBUTTONDOWN: если физическая точка щелчка по текущему PublishedView попадает в активный календарный сегмент с build_tooltip Some, показать тот же единственный нативный tooltip из того же layout/projection/dial_second и закрепить его; окно не перетаскивать. Щелчок без календарного события сохраняет прежний hide+drag. Пока pinned, WM_MOUSEMOVE/MOUSELEAVE/таймер не заменяют/не скрывают карточку через hover; таймер обновляет её через якорь identity и dial_second. Колёса списка работают; повторный щелчок по другому событию переключает закрепление.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Снятие закрепления, устаревание и регресс</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Закрепление снимается щелчком вне события (с прежним drag), правым кликом, Esc при фокусе окна, WM_SHOWWINDOW hide/минимизацией, WM_CLOSE/destroy и потерей фокуса; скрытие функции очищает pinned. После исчезновения слоя/события или смены кадра карточка обновляется по identity или скрывается; неверная неделя/скрытые данные не показываются. Обычный hover без pin, wheel zoom вне списка и прежние тесты сохранены. Добавить автономные тесты переходов состояния/чистой логики и покрытия main без реального экрана; проверить, что нет новых сетевых/хранилищных зависимостей.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Ведущий: ревью, durable-документация, финальная сборка</Title><DependsOn>T-002</DependsOn>
+        <AcceptanceCriteria><Criterion>Ведущий проверяет итоговый diff и поведение границ, обновляет M-WINDOW и V-M-WINDOW только после ревью, выполняет final --run-commands, отдельную сборку Windows x64 и сообщает SHA256. Живой Window/клик и tooltip остаются ручным непроверенным сценарием.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-003>
+    </ImplementationPlan>
+  </C-CALENDAR-CLICK-DETAILS>
+</GraceChangePlan>

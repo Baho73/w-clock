@@ -574,7 +574,7 @@ fn color_predicate_matches_the_schema_pattern() {
         assert!(!is_valid_color(bad), "{bad}");
     }
     assert_eq!(MIN_THICKNESS, 1);
-    assert_eq!(MAX_THICKNESS, 8);
+    assert_eq!(MAX_THICKNESS, 16);
 }
 
 #[test]
@@ -647,7 +647,7 @@ fn deserializing_schedule_or_list_revalidates_instead_of_trusting_json() {
     };
 
     corrupt(&|v| v["rings"][0]["thickness"] = json!(0));
-    corrupt(&|v| v["rings"][0]["thickness"] = json!(9));
+    corrupt(&|v| v["rings"][0]["thickness"] = json!(17));
     corrupt(&|v| v["rings"][0]["color"] = json!("red"));
     corrupt(&|v| v["rings"][0]["color"] = json!("#12345"));
     corrupt(&|v| v["rings"][0]["visible"] = json!("yes"));
@@ -810,12 +810,12 @@ fn color_thickness_and_index_errors_do_not_change_the_list() {
     }
     assert_eq!(list.set_color(9, "#123456").unwrap_err().path, "rings[9]");
 
-    for thickness in [1, 4, 8] {
+    for thickness in [1, 4, 8, 16] {
         list.set_thickness(0, thickness).unwrap();
         assert_eq!(list.rings[0].thickness, thickness);
     }
     let before = list.clone();
-    for bad in [0u8, 9, 255] {
+    for bad in [0u8, 17, 255] {
         let error = list.set_thickness(0, bad).unwrap_err();
         assert_eq!(error.path, "rings[0].thickness");
         assert_eq!(list, before);

@@ -1,0 +1,31 @@
+<GraceChangePlan graceVersion="4.0" status="applied">
+  <C-CALENDAR-LIST-CHECKS>
+    <IntentSummary>Добавить в список окна «Календари» отдельную галочку видимости и цветной образец для каждой строки. Реализацию и тесты пишет DeepSeek Flash, ведущий делает ревью, сборку и GRACE. Только локальные фикстуры, без сети и реальных аккаунтов.</IntentSummary>
+    <BaselineAssertions><MustExist><Value>M-WINDOW</Value><Value>src/calendar_dialog.rs</Value><Value>src/rings_dialog.rs</Value></MustExist></BaselineAssertions>
+    <TargetAssertions><MustExist><Value>M-WINDOW</Value><Value>src/calendar_dialog.rs</Value></MustExist>
+      <MustVerify><Module>M-WINDOW</Module></MustVerify><MustVerify><Module>M-PAPER</Module></MustVerify><MustVerify><Module>M-CALENDAR-SYNC</Module></MustVerify>
+      <MustPassCommand><Command>cargo test --locked --manifest-path calendar/Cargo.toml</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo test --manifest-path Cargo.toml --locked</Command></MustPassCommand>
+      <MustPassCommand><Command>cargo build --release --locked</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope><GraphAnchors><M-WINDOW /></GraphAnchors><VerificationAnchors><V-M-WINDOW /></VerificationAnchors><GraphDocuments><GD-MAIN /></GraphDocuments><VerificationDocuments><VD-MAIN /></VerificationDocuments></DurableScope>
+    <ObservedWriteScope><File>src/calendar_dialog.rs</File><Glob>src/calendar_dialog/**</Glob><Glob>tests/**</Glob></ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>Галочка видимости и цвет в строках списка календарей</Title><DependsOn></DependsOn>
+        <AcceptanceCriteria><Criterion>В calendar_dialog для списка календарей на обеих страницах хранить для каждой строки актуальные видимость и цвет из CalendarAppearanceDraft текущего аккаунта; галочка показывает и меняет только visible этой строки, не selected и не стиль. Owner-drawn строка имеет реальную галочку и цветной образец (цвет виден на выделении). Прежний знак подписки не должен выглядеть второй галочкой: подписка ясна из текста/кнопки. Щелчок по галочке переключает строку (выбранную или нет), щелчок по остальной части строки только выбирает; подмена соседней строкой при прокрутке/аккаунтах/страницах недопустима. Нет данных — нет ложной отметки.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --locked --bin w-clock calendar_dialog</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>Немедленный предпросмотр, сохранение и регрессия</Title><DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria><Criterion>Переключение галочки сразу вызывает общий предпросмотр текущего черновика (а не только если он уже был запущен), обновляет существующую галочку выбранной строки и показывает причину ошибки без ложного принятия; повтор безопасен. Кнопки «Предпросмотр», «Сохранить оформление», отмена/Esc/крестик и сохранение через AppearanceUpdate работают по-прежнему; незаписанная видимость откатывается. Цветовой образец обновляется после правки цвета в «Расписаниях» и после сохранения. Добавлены тесты: состояния всех строк (Яндекс и Google, выбранная/нет, скрытая, подписка выключена, дефолтный цвет), hit-test области галочки и не-галочки, чужой аккаунт/страница, отмена, ошибка предпросмотра, сохранение видимости без изменения стиля, DPI-инвариант отрисовки, отсутствие регрессии старых строк. Полные тесты приложения и библиотеки и релизная сборка проходят.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>Ведущий: ревью, окно Windows, GRACE</Title><DependsOn>T-002</DependsOn>
+        <AcceptanceCriteria><Criterion>Ведущий проверяет итоговый diff, обновляет durable V-M-WINDOW и M-WINDOW только после приёмки, запускает final --run-commands, делает отдельную сборку Windows, сообщает SHA256 и непроверенные живые сценарии. Живое окно Win32 проверяется отдельно или пользователем; нельзя утверждать, что оно проверено автотестами.</Criterion></AcceptanceCriteria>
+        <Verification><Command>cargo test --manifest-path Cargo.toml --locked</Command></Verification>
+      </T-003>
+    </ImplementationPlan>
+  </C-CALENDAR-LIST-CHECKS>
+</GraceChangePlan>

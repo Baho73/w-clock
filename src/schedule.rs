@@ -67,7 +67,7 @@ pub const SUPPORTED_MAX_YEAR: u16 = 2099;
 /// Smallest local ring thickness.
 pub const MIN_THICKNESS: u8 = 1;
 /// Largest local ring thickness.
-pub const MAX_THICKNESS: u8 = 8;
+pub const MAX_THICKNESS: u8 = 16;
 /// Thickness seeded for a newly added ring.
 pub const DEFAULT_THICKNESS: u8 = 4;
 
@@ -907,7 +907,7 @@ pub struct Ring {
     pub schedule: Schedule,
     /// Local ring color, #RRGGBB.
     pub color: String,
-    /// Local thickness, 1..=8 logical pixels at D=640.
+    /// Local thickness, 1..=16 logical pixels at D=640.
     pub thickness: u8,
     /// Local visibility. Hidden rings take no dial space and cannot count down.
     pub visible: bool,
@@ -1157,12 +1157,12 @@ impl ScheduleList {
     }
 
     // START_CONTRACT: ScheduleList::set_thickness
-    //   PURPOSE: Change one ring's local thickness within 1..=8.
+    //   PURPOSE: Change one ring's local thickness within 1..=16.
     //   INPUTS: { self: &mut ScheduleList; index: usize; thickness: u8 }
     //   OUTPUTS: { Result<(), ScheduleError> - list unchanged on error }
     //   SIDE_EFFECTS: sets rings[index].thickness }
     // END_CONTRACT: ScheduleList::set_thickness
-    /// Set ring thickness 1..=8 (logical pixels at D=640).
+    /// Set ring thickness 1..=16 (logical pixels at D=640).
     pub fn set_thickness(&mut self, index: usize, thickness: u8) -> Result<(), ScheduleError> {
         if index >= self.rings.len() {
             return Err(ScheduleError::new(
